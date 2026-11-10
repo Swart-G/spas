@@ -1,0 +1,10 @@
+{
+  "worker-route": {
+    "backend": "chat-backend",
+    "model": "your-chat-model"
+  },
+  "decision-route": {
+    "backend": "decision-backend",
+    "model": "your-decision-model"
+  }
+}

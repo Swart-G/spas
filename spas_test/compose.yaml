@@ -1,0 +1,107 @@
+name: spas-test
+
+x-env: &env
+  SPAS_RUN_ID: ${SPAS_RUN_ID:-not-started}
+  SPAS_CASE: ${SPAS_CASE:-recovery}
+
+x-service: &service
+  image: spas-test:local
+  build: .
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: ["/tmp:rw,noexec,nosuid,nodev,size=32m"]
+  pids_limit: 96
+  mem_limit: 384m
+  cpus: 1
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: '2'}
+  healthcheck:
+    test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+    interval: 2s
+    timeout: 3s
+    retries: 30
+
+services:
+  target:
+    <<: *service
+    environment:
+      <<: *env
+      SPAS_COMPONENT: target
+      TESTER_TOKEN: ${TESTER_TOKEN:?Run ./standctl init}
+      TARGET_TOKEN: ${TARGET_TOKEN:?Run ./standctl init}
+    networks: [target]
+    ports: ["127.0.0.1:${TARGET_PORT:-8021}:8080"]
+  executor:
+    <<: *service
+    environment:
+      <<: *env
+      SPAS_COMPONENT: executor
+      DIAGNOSTIC_TOKEN: ${DIAGNOSTIC_TOKEN:?Run ./standctl init}
+      WORKER_TOKEN: ${WORKER_TOKEN:?Run ./standctl init}
+      TARGET_TOKEN: ${TARGET_TOKEN}
+      PLANNER_MODE: ${PLANNER_MODE:-gateway}
+      GATEWAY_URL: ${GATEWAY_URL:-http://gateway-not-configured.invalid:8008}
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-}
+      DECISION_MODEL: ${DECISION_MODEL:-}
+    networks: [execution, target, gateway]
+    depends_on:
+      target: {condition: service_healthy}
+  diagnostic:
+    <<: *service
+    environment:
+      <<: *env
+      SPAS_COMPONENT: diagnostic
+      DIAGNOSTIC_TOKEN: ${DIAGNOSTIC_TOKEN}
+      AGENT_TOKEN: ${DIAGNOSTIC_AGENT_TOKEN:?Run ./standctl init}
+    networks: [agents, execution]
+    depends_on:
+      executor: {condition: service_healthy}
+  worker:
+    <<: *service
+    environment:
+      <<: *env
+      SPAS_COMPONENT: worker
+      WORKER_TOKEN: ${WORKER_TOKEN}
+      DIAGNOSTIC_TOKEN: ${DIAGNOSTIC_TOKEN}
+      AGENT_TOKEN: ${WORKER_AGENT_TOKEN:?Run ./standctl init}
+      PLANNER_MODE: ${PLANNER_MODE:-gateway}
+      GATEWAY_URL: ${GATEWAY_URL:-http://gateway-not-configured.invalid:8008}
+      GATEWAY_MODEL: ${GATEWAY_MODEL:-}
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:-}
+    networks: [agents, execution, gateway]
+    depends_on:
+      executor: {condition: service_healthy}
+  orchestrator:
+    <<: *service
+    environment:
+      <<: *env
+      SPAS_COMPONENT: orchestrator
+      DIAGNOSTIC_AGENT_TOKEN: ${DIAGNOSTIC_AGENT_TOKEN}
+      WORKER_AGENT_TOKEN: ${WORKER_AGENT_TOKEN}
+    ports: ["127.0.0.1:${ORCHESTRATOR_PORT:-8020}:8000"]
+    networks: [agents, ingress]
+    depends_on:
+      diagnostic: {condition: service_healthy}
+      worker: {condition: service_healthy}
+  probe:
+    <<: *service
+    profiles: [tools]
+    command: [python, -m, stand.probe]
+    healthcheck: {disable: true}
+    environment:
+      <<: *env
+      SPAS_COMPONENT: probe
+      TESTER_TOKEN: ${TESTER_TOKEN}
+      WORKER_TOKEN: ${WORKER_TOKEN}
+      WORKER_AGENT_TOKEN: ${WORKER_AGENT_TOKEN}
+    networks: [agents, execution, target]
+
+networks:
+  target: {internal: true}
+  execution: {internal: true}
+  agents: {internal: true}
+  ingress: {}
+  gateway: {}

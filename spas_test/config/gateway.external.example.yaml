@@ -1,0 +1,13 @@
+# Connect only Executor and Worker to the network of an existing Gateway.
+# Copy to config/gateway.local.yaml and check the network name before use.
+# .env: GATEWAY_URL=http://spas-gateway-1:8008
+#       GATEWAY_MODEL=<configured-route>; GATEWAY_API_KEY=<client-key>
+services:
+  executor:
+    networks: [gateway_existing]
+  worker:
+    networks: [gateway_existing]
+networks:
+  gateway_existing:
+    external: true
+    name: spas_default

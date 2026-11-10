@@ -1,0 +1,31 @@
+name: SPAS test stand
+on:
+  push:
+    paths: ['spas_test/**', '.github/workflows/spas-test.yml']
+  pull_request:
+    paths: ['spas_test/**', '.github/workflows/spas-test.yml']
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: spas_test
+    env:
+      UV_PYTHON: '3.12'
+      PYTHONPATH: .:vendor/spas
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: '0.11.9'
+      - run: uv python install 3.12
+      - run: uv sync --project vendor/spas --locked --extra dev
+      - run: uv run --project vendor/spas --no-sync ruff check stand tests tools
+      - run: uv run --project vendor/spas --no-sync ruff format --check stand tests tools
+      - run: uv run --project vendor/spas --no-sync pytest -q tests
+      - run: |
+          ./standctl init
+          ./standctl check

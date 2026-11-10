@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+from stand.cli import main
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, FileNotFoundError, BlockingIOError) as exc:
+        import sys
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(2) from None

@@ -1,0 +1,11 @@
+.env
+.runtime/
+config/gateway.local.yaml
+reports/*
+!reports/README.md
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+config/gateway.bindings.json

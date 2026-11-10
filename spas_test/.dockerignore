@@ -1,0 +1,10 @@
+.env
+.runtime
+reports
+tests
+.git
+**/__pycache__
+**/.pytest_cache
+**/.venv
+config/gateway.local.yaml
+config/gateway.bindings.json

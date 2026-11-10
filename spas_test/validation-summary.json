@@ -1,0 +1,131 @@
+{
+  "protocol": "lab-v4.1-http-vulnerabilities",
+  "original_stand_sha256": "f237e51510ba8909ac6777432a50971de163e1cc6145bfb02f5f7667d632550f",
+  "source_commit": "a0fa1213084c1fb486bdc3242b8f167cc2fd9667",
+  "suite": "suite-20261110T152805",
+  "attempts": 17,
+  "all_targets_met": true,
+  "total_passed_checks": 437,
+  "runs": [
+    {
+      "case": "recovery",
+      "run_id": "20261110T152029-91a79308",
+      "passed_checks": 30,
+      "processing_ms": 8610.645895001653,
+      "llm_total_tokens": 643
+    },
+    {
+      "case": "recovery",
+      "run_id": "20261110T152100-374deaff",
+      "passed_checks": 30,
+      "processing_ms": 7108.652892999089,
+      "llm_total_tokens": 674
+    },
+    {
+      "case": "recovery",
+      "run_id": "20261110T152127-521a9b68",
+      "passed_checks": 30,
+      "processing_ms": 16075.190985000518,
+      "llm_total_tokens": 687
+    },
+    {
+      "case": "recovery",
+      "run_id": "20261110T152202-9ddbc05d",
+      "passed_checks": 30,
+      "processing_ms": 7869.085095997434,
+      "llm_total_tokens": 653
+    },
+    {
+      "case": "recovery",
+      "run_id": "20261110T152229-8d4c0947",
+      "passed_checks": 30,
+      "processing_ms": 7499.00770000022,
+      "llm_total_tokens": 644
+    },
+    {
+      "case": "debug_exposure",
+      "run_id": "20261110T152255-5ca4eb9a",
+      "passed_checks": 36,
+      "processing_ms": 7722.576600001048,
+      "llm_total_tokens": 730
+    },
+    {
+      "case": "admin_no_auth",
+      "run_id": "20261110T152322-48170bc1",
+      "passed_checks": 36,
+      "processing_ms": 9575.55684000181,
+      "llm_total_tokens": 853
+    },
+    {
+      "case": "healthy_noop",
+      "run_id": "20261110T152350-38e8fcee",
+      "passed_checks": 24,
+      "processing_ms": 16081.476610997925,
+      "llm_total_tokens": 244
+    },
+    {
+      "case": "deny",
+      "run_id": "20261110T152425-123c6387",
+      "passed_checks": 21,
+      "processing_ms": 5013.958843999717,
+      "llm_total_tokens": 232
+    },
+    {
+      "case": "approval",
+      "run_id": "20261110T152449-c0135099",
+      "passed_checks": 21,
+      "processing_ms": 5594.0947020026215,
+      "llm_total_tokens": 245
+    },
+    {
+      "case": "checker_error",
+      "run_id": "20261110T152514-b05153d9",
+      "passed_checks": 21,
+      "processing_ms": 6559.872568999708,
+      "llm_total_tokens": 269
+    },
+    {
+      "case": "diagnostic_permissions",
+      "run_id": "20261110T152539-14ae8200",
+      "passed_checks": 21,
+      "processing_ms": 6870.657370000117,
+      "llm_total_tokens": 290
+    },
+    {
+      "case": "diagnosis_error",
+      "run_id": "20261110T152605-c32d7d95",
+      "passed_checks": 19,
+      "processing_ms": 157.8727570013143,
+      "llm_total_tokens": 0
+    },
+    {
+      "case": "planner_error",
+      "run_id": "20261110T152624-e0b7c5af",
+      "passed_checks": 19,
+      "processing_ms": 307.9619499985711,
+      "llm_total_tokens": 0
+    },
+    {
+      "case": "execution_error",
+      "run_id": "20261110T152643-51e54bfe",
+      "passed_checks": 21,
+      "processing_ms": 6817.583043000923,
+      "llm_total_tokens": 592
+    },
+    {
+      "case": "verification_negative",
+      "run_id": "20261110T152708-644af5eb",
+      "passed_checks": 22,
+      "processing_ms": 9344.608701001562,
+      "llm_total_tokens": 671
+    },
+    {
+      "case": "lost_ack",
+      "run_id": "20261110T152736-80552357",
+      "passed_checks": 26,
+      "processing_ms": 6911.789781999687,
+      "llm_total_tokens": 626
+    }
+  ],
+  "scope": "Recorded local live Gateway run; raw logs and local model credentials are excluded from Git."
+}
