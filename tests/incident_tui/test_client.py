@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 
-from apps.incident_tui.client import IncidentAPI, ReadError, loopback_origin
+from apps.incident_tui.client import IncidentAPI, ReadError, compose_origin, loopback_origin
 from apps.incident_tui.fixture import fixture_id
 
 
@@ -29,6 +29,18 @@ def response(payload, status=200):
 def test_origin_only_accepts_a_plain_loopback_http_service(origin):
     with pytest.raises(ValueError):
         loopback_origin(origin)
+
+
+def test_compose_port_defaults_to_published_loopback():
+    assert compose_origin(None) == "http://127.0.0.1:8010"
+    assert compose_origin("") == "http://127.0.0.1:8010"
+    assert compose_origin("57075") == "http://127.0.0.1:57075"
+
+
+@pytest.mark.parametrize("port", ["0", "99999", "127.0.0.1:8010", "８０１０"])
+def test_compose_port_rejects_invalid_values(port):
+    with pytest.raises(ValueError, match="SPAS_LOCAL_PORT"):
+        compose_origin(port)
 
 
 async def test_live_transport_only_gets_known_paths_and_tolerates_missing_audit():

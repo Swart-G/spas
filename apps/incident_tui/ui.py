@@ -13,11 +13,14 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 
 from .client import ReadError
+from .graph import STAGES as GRAPH_STAGES
+from .graph import Card, diagram
 from .model import ACTIVE, REASONS, STAGES, Activity, Detail, Incident, duration
+from .transfer import Playback, Transfer, transfers
 
 FILTERS = ("Все", "Активные", "Сверка", "Сбои", "Подтверждённые")
-VIEWS = ("route", "timeline", "sources")
-VIEW_NAMES = {"route": "Маршрут", "timeline": "Журнал UTC", "sources": "Источники"}
+VIEWS = ("graph", "timeline", "sources")
+VIEW_NAMES = {"graph": "Граф", "timeline": "Журнал UTC", "sources": "Источники"}
 MARK_STYLE = {
     "›": "class:active",
     "✓": "class:ok",
@@ -41,7 +44,17 @@ STYLE = Style.from_dict(
         "muted": "#97aabd",
         "rule": "#3e566b",
         "selected": "bg:#243f52 #f2faff bold",
-        "flash": "bg:#315266 #f2faff bold",
+        "graph-grid": "bg:#101b27 #334858",
+        "graph-guide": "bg:#101b27 #456075",
+        "graph-border": "bg:#142434 #5d788e",
+        "graph-focus": "bg:#1b3347 #8ce1f0 bold",
+        "graph-title": "bg:#142434 #d9e8f1 bold",
+        "graph-title-active": "bg:#1b3347 #e6fbff bold",
+        "graph-note": "bg:#142434",
+        "graph-link": "bg:#101b27 #69badb",
+        "graph-inferred": "bg:#101b27 #d4ae80",
+        "graph-highlight": "bg:#101b27 #8ce1f0 bold",
+        "graph-spark": "bg:#24728a #f1ffff bold",
     }
 )
 
@@ -53,15 +66,15 @@ class Screen:
     selected: str | None = None
     detail: Detail | None = None
     filter: int = 0
-    view: str = "route"
+    view: str = "graph"
     scroll: int = 0
     help: bool = False
     list_ready: bool = False
     list_error: str = ""
     detail_error: str = ""
     observed_at: datetime | None = None
-    flash_until: float = 0
-    flash_keys: set[tuple[str, int | str]] = field(default_factory=set)
+    routes: tuple[Transfer, ...] = ()
+    playback: Playback = field(default_factory=Playback)
 
     @property
     def visible(self):
@@ -87,20 +100,12 @@ class Screen:
             selected = None
         if selected != self.selected:
             self.selected, self.detail, self.detail_error = selected, None, ""
-            self.scroll, self.flash_until = 0, 0
-            self.flash_keys.clear()
+            self.scroll, self.routes = 0, ()
+            self.playback.reset()
 
     def update_detail(self, detail, now):
-        if self.detail and self.detail.has_audit and detail.has_audit:
-            old_keys = {item.key for item in self.detail.activity}
-            # Highlight new durable records. History-only fallbacks can be superseded by audit.
-            fresh = {
-                item.key
-                for item in detail.activity
-                if item.key[0] != "history" and item.key not in old_keys
-            }
-            if fresh:
-                self.flash_keys, self.flash_until = fresh, monotonic() + 1.1
+        self.routes = transfers(detail.activity)
+        self.playback.observe(self.routes)
         self.detail, self.observed_at, self.detail_error = detail, now, ""
 
 
@@ -192,36 +197,48 @@ def current_incident(screen):
     return next((item for item in screen.incidents if item.id == screen.selected), None)
 
 
-def is_flashing(screen, event, tick):
-    return tick < screen.flash_until and event.key in screen.flash_keys and int(tick * 6) % 2 == 1
-
-
-def route(screen, now, *, wide, tick):
-    item = current_incident(screen)
-    if item is None:
-        return [line("МАРШРУТ", "class:section")]
-    detail = screen.detail
-    activity = detail.activity if detail else ()
-    active = detail.active_event if detail else None
-    badge, status = item.badge
-    rows = [
-        line("МАРШРУТ  ·  " + item.caption, "class:section"),
-        marked(badge, status + (f"  /  попытка {item.attempt}" if item.attempt else "")),
-    ]
+def active_label(screen, item, active, now):
     if active and active.stage:
         freshness = screen.observed_at if screen.detail_error or screen.list_error else now
         age = duration(active.at, freshness)
         suffix = " · " + elapsed_text(age) if age is not None else ""
-        rows.append(line(f"В работе · {STAGES[active.stage]}{suffix}", "class:active"))
-    elif item.status in ACTIVE and item.next_stage:
-        label = "Следующий" if detail and detail.has_audit else "Этап по снимку"
-        rows.append(line(f"{label} · {STAGES[item.next_stage]}", "class:muted"))
+        return f"В работе · {STAGES[active.stage]}{suffix}"
+    if item.status in ACTIVE and item.next_stage:
+        label = "Следующий" if screen.detail and screen.detail.has_audit else "Этап по снимку"
+        return f"{label} · {STAGES[item.next_stage]}"
+    return ""
+
+
+def stage_state(item, stage, activity, active):
+    latest = next(
+        (
+            event
+            for event in reversed(activity)
+            if event.stage == stage
+            and (event.attempt == item.attempt or event.attempt is None or stage == "triage")
+            and event.kind not in {"detected", "reconciled"}
+        ),
+        None,
+    )
+    return node_state(item, stage, latest, active)
+
+
+def route(screen, now):
+    item = current_incident(screen)
+    rows = [line("МАРШРУТ", "class:section")]
+    if item is None:
+        return rows
+    activity = screen.detail.activity if screen.detail else ()
+    active = screen.detail.active_event if screen.detail else None
+    badge, status = item.badge
+    rows.append(marked(badge, status + (f"  /  попытка {item.attempt}" if item.attempt else "")))
+    if label := active_label(screen, item, active, now):
+        rows.append(line(label, "class:active"))
     if item.error:
         rows.append(line(REASONS[item.error], "class:warn"))
     if item.attempt == 2:
         rows.append(line("↺ Повтор диагностики", "class:warn"))
-    if wide:
-        rows.append(line())
+    rows.append(line())
 
     for stage, name in (
         ("triage", "Orchestrator / Triage"),
@@ -230,32 +247,19 @@ def route(screen, now, *, wide, tick):
         ("executor", "Safety/Executor"),
         ("verification", "Verification"),
     ):
-        related = [
-            event
-            for event in activity
-            if event.stage == stage
-            and (event.attempt == item.attempt or event.attempt is None or stage == "triage")
-            and event.kind not in {"detected", "reconciled"}
-        ]
-        latest = related[-1] if related else None
-        mark, label = node_state(item, stage, latest, active)
-        rows.append(
-            [
-                ("class:rule", "│ "),
-                *marked(mark, name),
-                ("class:muted", "  " + label if not wide else ""),
-            ]
-        )
-        if wide:
-            rows.append([("class:rule", "│ "), ("class:muted", "  " + label)])
+        mark, label = stage_state(item, stage, activity, active)
+        rows.append([("class:rule", "│ "), *marked(mark, name)])
+        rows.append([("class:rule", "│ "), ("class:muted", "  " + label)])
     last_edge = next((event for event in reversed(activity) if event.edge), None)
     if last_edge:
-        if wide:
-            rows.append(line())
-        rows.append(line("ПОСЛЕДНЯЯ ПЕРЕДАЧА", "class:section"))
-        style = "class:flash" if is_flashing(screen, last_edge, tick) else "class:active"
-        rows.append(line(" → ".join(last_edge.edge), style))
-        rows.append(line(edge_source(last_edge), "class:muted"))
+        rows.extend(
+            [
+                line(),
+                line("ПОСЛЕДНЯЯ ПЕРЕДАЧА", "class:section"),
+                line(" → ".join(last_edge.edge), "class:active"),
+                line(edge_source(last_edge), "class:muted"),
+            ]
+        )
     return rows
 
 
@@ -281,17 +285,14 @@ def edge_source(event):
     return "По журналу Executor" if event.stage == "executor" else "По маршруту этапа"
 
 
-def view_heading(view, *, wide):
-    options = VIEWS[1:] if wide else VIEWS
+def view_heading(view):
     return [
         ("class:selected" if tab == view else "class:muted", f" {VIEW_NAMES[tab]} ")
-        for tab in options
+        for tab in VIEWS
     ]
 
 
-def detail_rows(screen, now, *, view, tick, width):
-    if view == "route":
-        return route(screen, now, wide=False, tick=tick)
+def detail_rows(screen, *, view, width):
     detail = screen.detail
     if detail is None:
         if screen.detail_error:
@@ -317,7 +318,7 @@ def detail_rows(screen, now, *, view, tick, width):
         rows.append(line("! Аудит недоступен · результаты из истории", "class:warn"))
     for event in reversed(detail.activity):
         clock = event.at.strftime("%H:%M:%S") if event.at else "──:──:──"
-        style = "class:flash" if is_flashing(screen, event, tick) else MARK_STYLE[event.mark]
+        style = MARK_STYLE[event.mark]
         rows.append([("class:muted", clock + " "), (style, event.mark + " " + event.label)])
         details = []
         if event.edge:
@@ -337,6 +338,88 @@ def detail_rows(screen, now, *, view, tick, width):
         if event.reason:
             rows.extend(wrapped(event.reason, width, "class:warn"))
     return rows or [line("Событий пока нет", "class:muted")]
+
+
+def cards_for(item, activity, active):
+    badge, status = item.badge
+    root_status = status + (f" / попытка {item.attempt}" if item.attempt else "")
+    cards = {
+        "root": Card("Orchestrator", badge, root_status, bool(active and active.stage == "triage"))
+    }
+    for stage in GRAPH_STAGES:
+        name = STAGES.get(stage, "Safety/Executor")
+        mark, note = stage_state(item, stage, activity, active)
+        note = {"Результат агента": "Готов" if mark == "✓" else "Ошибка этапа"}.get(note, note)
+        cards[stage] = Card(name, mark, note, mark == "›")
+    return cards
+
+
+def graph_rows(screen, now, tick, width, height):
+    item = current_incident(screen)
+    if item is None:
+        return [line("Выберите инцидент", "class:muted")]
+    active = screen.detail.active_event if screen.detail else None
+    activity = screen.detail.activity if screen.detail else ()
+    cards = cards_for(item, activity, active)
+    frame, progress = screen.playback.frame(tick)
+    lead = active_label(screen, item, active, now) or item.badge[1]
+    if cards["executor"].note == "Отказ Safety":
+        lead += " · Отказ Safety"
+    if item.attempt == 2:
+        lead += " · ↺ Повтор диагностики"
+    mode = screen.playback.caption
+    if screen.source == "ДЕМО" and mode.startswith("Эфир"):
+        mode = mode.replace("Эфир", "Снимок", 1)
+    heading = [(MARK_STYLE[item.badge[0]], lead), ("class:muted", "   " + mode)]
+    if get_cwidth(lead) + get_cwidth(mode) + 3 > width and (
+        not screen.playback.motion or frame or screen.playback.caption != "Эфир"
+    ):
+        heading = [("class:section", mode + "  "), (MARK_STYLE[item.badge[0]], lead)]
+
+    edge = frame or (screen.routes[-1] if screen.routes else None)
+    trace = line("Передач в журнале пока нет", "class:muted")
+    if edge:
+        label = "обе роли записаны"
+        if edge.event.inferred:
+            label = "по журналу Executor" if edge.stage == "executor" else "по маршруту"
+        stage = " · Verification" if edge.stage == "verification" else ""
+        style = "class:graph-inferred" if edge.event.inferred else "class:active"
+        trace = [
+            (style, " → ".join(edge.route)),
+            ("class:muted", f"   {label} · {edge.id[:8]}{stage}"),
+        ]
+    legend = [
+        ("class:graph-link", "━━  Обе роли записаны    "),
+        ("class:graph-inferred", "┄┄  По маршруту / журналу"),
+    ]
+
+    dense = height < 20
+    if width >= 62 and height >= 17:
+        board = diagram(cards, screen.routes, frame, progress, width=width, dense=dense)
+        return [heading, *board, trace, legend]
+
+    # At narrow widths the same hierarchy and selected direction read as a compact tree.
+    rows = [heading, trace]
+    if frame and progress is not None:
+        span = min(width, 31)
+        position = round(progress * (span - 1))
+        rows.append(line("─" * position + "●" + "─" * (span - position - 1), "class:graph-spark"))
+    for stage, prefix in (
+        ("root", ""),
+        ("diagnosis", "├─ "),
+        ("remediation", "├─ "),
+        ("executor", "│  └─ "),
+        ("verification", "└─ "),
+    ):
+        node = cards[stage]
+        rows.append(
+            [
+                ("class:graph-guide", prefix),
+                (MARK_STYLE[node.mark], f"{'◆' if node.active else node.mark} {node.title}"),
+                ("class:muted", "  " + node.note),
+            ]
+        )
+    return rows
 
 
 def wrapped(value, width, style):
@@ -367,9 +450,28 @@ def compact_list_height(room):
     return min(6, max(2, room // 3))
 
 
+def side_by_side(columns, height):
+    divider = line(" │ ", "class:rule")
+    rows = []
+    for index in range(height):
+        row = []
+        for column, span in columns:
+            if row:
+                row.extend(divider)
+            row.extend(column[index] if index < len(column) else line(" " * span))
+        rows.append(row)
+    return rows
+
+
+def list_height(room, view):
+    return min(4, compact_list_height(room)) if view == "graph" else compact_list_height(room)
+
+
 def rendering(screen, width, height, now, tick):
     # Leave the last column free to avoid the terminal's implicit wrap.
     width = max(1, width - 1)
+    if screen.view != "graph" or screen.help:
+        screen.playback.frame(tick)
     if height < 4:
         return FormattedText(fitted(line("СПАС  ·  q выход", "class:header"), width))
     status = screen.list_error or screen.detail_error
@@ -383,9 +485,19 @@ def rendering(screen, width, height, now, tick):
         status = "Подключение к локальному API…"
 
     title = f" СПАС  /  {screen.source}   {status}"
-    footer = " ↑↓ выбор   f фильтр   Tab вид   PgUp/Dn листать   r обновить   ?   q выход"
+    footer = (
+        " ↑↓ выбор   Tab вид   [ повтор   ] шаг   Space пауза   g к эфиру   ?   q выход"
+        if screen.view == "graph"
+        else " ↑↓ выбор   f фильтр   Tab вид   PgUp/Dn листать   r обновить   ?   q выход"
+    )
+    if screen.source == "ДЕМО":
+        footer = footer.replace("g к эфиру", "g к снимку")
     if width < 66:
-        footer = " q выход  ? помощь   ↑↓ выбор   f   Tab   r"
+        footer = (
+            " Tab вид  [ повтор  ] шаг  ? помощь  q выход"
+            if screen.view == "graph"
+            else " q выход  ? помощь   ↑↓ выбор   f   Tab   r"
+        )
     room = height - 2
     wide = wide_view(width + 1, height)
     if screen.help:
@@ -394,47 +506,47 @@ def rendering(screen, width, height, now, tick):
             line(),
             line("↑ ↓ / j k    Выбрать инцидент"),
             line("f            Сменить фильтр"),
-            line("Tab          Маршрут, журнал или источники"),
+            line("Tab          Граф, журнал или источники"),
+            line("[ / ]        Повтор подтверждённых передач / шаг"),
+            line("Space / g    Пауза или продолжение / к эфиру"),
             line("PgUp / PgDn  Прокрутить выбранную панель"),
             line("r            Обновить список и карточку"),
             line("? / Esc      Закрыть помощь"),
             line("q / Ctrl+C   Выйти"),
         ]
     elif wide:
-        left_width, middle_width = 28, 33
-        right_width = width - left_width - middle_width - 6
-        view = "sources" if screen.view == "sources" else "timeline"
+        left_width = 28
         left = pane(selected_list(screen, room, wide=True), left_width, room)
-        middle = pane(route(screen, now, wide=True, tick=tick), middle_width, room)
-        right = [fitted(view_heading(view, wide=True), right_width, pad=True)] + pane(
-            detail_rows(screen, now, view=view, tick=tick, width=right_width),
-            right_width,
-            room - 1,
-            screen.scroll,
-        )
-        divider = line(" │ ", "class:rule")
-        body = []
-        columns = ((left, left_width), (middle, middle_width), (right, right_width))
-        for index in range(room):
-            row = []
-            for column, span in columns:
-                if row:
-                    row.extend(divider)
-                row.extend(column[index] if index < len(column) else line(" " * span))
-            body.append(row)
-    else:
-        list_height = compact_list_height(room)
-        top = selected_list(screen, list_height, wide=False)[:list_height]
-        view = screen.view
-        body = top + [view_heading(view, wide=False)]
-        body.extend(
-            pane(
-                detail_rows(screen, now, view=view, tick=tick, width=width),
-                width,
-                max(0, room - len(body)),
+        if screen.view == "graph":
+            graph_width = width - left_width - 3
+            graph = [view_heading("graph")] + graph_rows(screen, now, tick, graph_width, room - 1)
+            body = side_by_side(
+                ((left, left_width), (pane(graph, graph_width, room), graph_width)), room
+            )
+        else:
+            middle_width = 33
+            right_width = width - left_width - middle_width - 6
+            middle = pane(route(screen, now), middle_width, room)
+            right = [fitted(view_heading(screen.view), right_width, pad=True)] + pane(
+                detail_rows(screen, view=screen.view, width=right_width),
+                right_width,
+                room - 1,
                 screen.scroll,
             )
+            body = side_by_side(
+                ((left, left_width), (middle, middle_width), (right, right_width)), room
+            )
+    else:
+        height_for_list = list_height(room, screen.view)
+        top = selected_list(screen, height_for_list, wide=False)[:height_for_list]
+        body = top + [view_heading(screen.view)]
+        remaining = max(0, room - len(body))
+        rows = (
+            graph_rows(screen, now, tick, width, remaining)
+            if screen.view == "graph"
+            else detail_rows(screen, view=screen.view, width=width)
         )
+        body.extend(pane(rows, width, remaining, screen.scroll))
 
     output = fitted(line(title.ljust(width), "class:header"), width)
     for index in range(room):
@@ -503,26 +615,43 @@ def application(
 
     @bindings.add("tab")
     def change_view(event):
-        size = event.app.output.get_size()
-        if wide_view(size.columns, size.rows):
-            screen.view = "timeline" if screen.view == "sources" else "sources"
-        else:
-            screen.view = VIEWS[(VIEWS.index(screen.view) + 1) % len(VIEWS)]
+        screen.view = VIEWS[(VIEWS.index(screen.view) + 1) % len(VIEWS)]
         screen.scroll = 0
+
+    @bindings.add("g")
+    def follow_live(event):
+        screen.view, screen.scroll = "graph", 0
+        screen.playback.live()
+
+    @bindings.add("[")
+    def replay(event):
+        screen.view, screen.scroll = "graph", 0
+        screen.playback.replay()
+
+    @bindings.add("]")
+    def step(event):
+        screen.view, screen.scroll = "graph", 0
+        screen.playback.step(monotonic())
+
+    @bindings.add(" ")
+    def pause(event):
+        if screen.view == "graph":
+            screen.playback.toggle_pause(monotonic())
 
     @bindings.add("pageup")
     @bindings.add("pagedown")
     def scroll(event):
+        if screen.view == "graph":
+            return
         size = event.app.output.get_size()
         key = event.key_sequence[-1].key
         if key == "pageup":
             screen.scroll = max(0, screen.scroll - 5)
             return
         wide = wide_view(size.columns, size.rows)
-        view = "timeline" if wide and screen.view == "route" else screen.view
         width = max(1, size.columns - (68 if wide else 1))
         room = size.rows - (3 if wide else 3 + compact_list_height(size.rows - 2))
-        rows = detail_rows(screen, clock(), view=view, tick=monotonic(), width=width)
+        rows = detail_rows(screen, view=screen.view, width=width)
         screen.scroll = min(max(0, len(rows) - room), screen.scroll + 5)
 
     @bindings.add("?")
@@ -540,7 +669,7 @@ def application(
         key_bindings=bindings,
         style=STYLE,
         full_screen=True,
-        refresh_interval=0.25,
+        refresh_interval=0.09 if screen.playback.motion else 0.25,
         input=input,
         output=output,
     )

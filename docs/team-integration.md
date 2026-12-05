@@ -89,5 +89,6 @@ spas_compose down
 python -m apps.incident_tui
 ```
 
-Клавиша Tab переключает журнал и источники Diagnostic. Для другого loopback-порта
-доступен параметр `--url`. [Клавиши и режим чтения](../apps/incident_tui/README.md).
+Клавиша Tab переключает граф, журнал и источники Diagnostic. Параметр `--no-motion`
+оставляет ручные шаги и отключает анимацию. Для другого loopback-порта доступен
+`--url`. [Клавиши и режим чтения](../apps/incident_tui/README.md).

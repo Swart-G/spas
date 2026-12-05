@@ -14,6 +14,14 @@ RESPONSE_LIMIT = 4 * 1024 * 1024
 TIMEOUT = 3.0
 
 
+def compose_origin(port):
+    if not port:
+        return DEFAULT_ORIGIN
+    if not (port.isascii() and port.isdecimal() and len(port) <= 5 and 1 <= int(port) <= 65535):
+        raise ValueError("SPAS_LOCAL_PORT должен быть номером порта от 1 до 65535")
+    return f"http://127.0.0.1:{int(port)}"
+
+
 def loopback_origin(value):
     error = "Укажите HTTP-адрес 127.0.0.1 или localhost с портом СПАС"
     if any(ord(char) < 33 or ord(char) > 126 for char in value):
