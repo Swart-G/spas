@@ -1,5 +1,4 @@
 import asyncio
-from dataclasses import replace
 from datetime import timedelta
 
 from prompt_toolkit.data_structures import Size
@@ -35,10 +34,21 @@ async def test_adaptive_layout_and_confirmed_sources():
     assert "Офлайн · синтетические данные" in wide
     assert "В работе · Verification · 16,0 с" in wide
     assert "Orchestrator → Diagnostic" in wide
-    assert "Worker → Orchestrator" in wide
+    assert all(
+        f"{name}" in wide
+        for name in ("Orchestrator", "Diagnostic", "Worker", "Safety/Executor", "Verification")
+    )
+    assert "╭" in wide and "▲" in wide and "▼" in wide
+    assert "По маршруту / журналу" in wide
+    screen.view = "timeline"
+    timeline = output(screen)
+    assert "Worker → Orchestrator" in timeline
+    screen.view = "graph"
     assert "Повтор диагностики" in wide
     compact = output(screen, 80)
-    assert "ПОСЛЕДНЯЯ ПЕРЕДАЧА" in compact
+    assert "◆ Verification" in compact and "Safety/Executor" in compact
+    compact_tree = output(screen, 48, 16)
+    assert "└─ ◆ Verification" in compact_tree
     assert "Запрос к Executor" not in compact
     screen.view = "sources"
     narrow = output(screen, 48, 16)
@@ -109,12 +119,16 @@ async def test_poll_retains_snapshot_during_disconnect_then_accepts_empty_list()
         await asyncio.gather(worker, return_exceptions=True)
 
 
-async def test_highlight_only_new_audit_records():
+async def test_graph_refusal_and_manual_replay_remain_visible_without_motion():
     screen = await state()
-    assert not screen.flash_keys
-    detail = screen.detail
-    activity = (*detail.activity, replace(detail.activity[-1], key=("journal", 100)))
-    screen.update_detail(replace(detail, activity=activity), FIXED_NOW)
-    assert screen.flash_keys == {("journal", 100)}
     screen.select(1)
-    assert not screen.flash_keys
+    screen.update_detail(await Demo().detail(screen.selected), FIXED_NOW)
+    screen.playback.motion = False
+    screen.playback.replay()
+    screen.playback.step(1)
+    wide = output(screen)
+    assert "Отказ Safety" in wide and "× Worker" in output(screen, 80)
+    assert "без анимации" in wide and "●" not in wide
+    assert "Повтор 1/" in wide and "Diagnostic → Orchestrator" in wide
+    screen.select(1)
+    assert not screen.playback.recorded
