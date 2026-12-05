@@ -12,3 +12,5 @@ config/llm-gateway.toml
 
 .env.mvp
 logs/
+
+/spas-tui
