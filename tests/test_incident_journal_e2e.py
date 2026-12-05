@@ -14,7 +14,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from apps.mvp.advisor import LocalModelAdvisor
+from apps.mvp.advisor import MAX_RESPONSE_BYTES, LocalModelAdvisor
 from apps.mvp.local import local_app
 from core.incidents.demo import REPAIR
 from core.incidents.journal import Journal
@@ -236,26 +236,25 @@ async def test_periodic_detector_runs_pipeline_without_post(tmp_path):
             assert len(rows) == 1 and rows[0]["verification"]["resolved"] is True
 
 
+class AdviceStream(httpx.AsyncByteStream):
+    def __init__(self, chunks):
+        self.chunks = chunks
+        self.read_count = 0
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            self.read_count += 1
+            yield chunk
+
+
 async def test_local_model_advisor_contract_is_bounded_and_contains_no_incident_data():
     seen = []
 
     def answer(request):
         seen.append(request)
-        return httpx.Response(
-            200,
-            json={
-                "choices": [
-                    {
-                        "finish_reason": "stop",
-                        "message": {
-                            "content": json.dumps(
-                                {"decision": "REQUIRE_APPROVAL", "reason": "test"}
-                            )
-                        },
-                    }
-                ]
-            },
-        )
+        message = json.dumps({"decision": "REQUIRE_APPROVAL", "reason": "test"})
+        body = {"choices": [{"finish_reason": "stop", "message": {"content": message}}]}
+        return httpx.Response(200, stream=AdviceStream([json.dumps(body).encode()]))
 
     transport = httpx.MockTransport(answer)
     with pytest.raises(ValueError, match="127.0.0.1"):
@@ -268,6 +267,27 @@ async def test_local_model_advisor_contract_is_bounded_and_contains_no_incident_
     assert decision.decision == "REQUIRE_APPROVAL" and len(seen) == 1
     assert seen[0].url.path == "/v1/chat/completions"
     assert b"private-marker" not in seen[0].content and "authorization" not in seen[0].headers
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected_read_count", "error"),
+    [
+        ({"Content-Encoding": "gzip"}, 0, "Compressed"),
+        ({"Content-Length": "unknown"}, 0, "Invalid Safety advice length"),
+        ({"Content-Length": str(MAX_RESPONSE_BYTES + 1)}, 0, "response limit"),
+        ({}, 2, "response limit"),
+        ({"Content-Length": "1"}, 2, "response limit"),
+    ],
+)
+async def test_local_model_advisor_caps_response_before_decoding(
+    headers, expected_read_count, error
+):
+    stream = AdviceStream([b"x", b"x" * MAX_RESPONSE_BYTES])
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, headers=headers, stream=stream))
+    advisor = LocalModelAdvisor("http://127.0.0.1:8092", "fixture-model", transport=transport)
+    with pytest.raises(ValueError, match=error):
+        await advisor.check(REPAIR, ExecutionContext(incident_id="fixture-only", reason="test"))
+    assert stream.read_count == expected_read_count
 
 
 async def test_worker_plans_with_prior_reference_and_drops_raw_proposal(tmp_path):

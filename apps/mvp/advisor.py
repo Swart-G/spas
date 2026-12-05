@@ -8,6 +8,8 @@ import httpx
 from core.incidents.demo import REPAIR
 from executer.server_mcp.Safety_contract import SafetyDecision
 
+MAX_RESPONSE_BYTES = 32768
+
 
 class LocalModelAdvisor:
     def __init__(self, base_url, model, *, transport=None):
@@ -57,11 +59,20 @@ class LocalModelAdvisor:
                 "POST", self.endpoint, json=payload, headers={"Accept-Encoding": "identity"}
             ) as response:
                 response.raise_for_status()
-                if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
+                if encoding != "identity":
                     raise ValueError("Compressed Safety advice is unsupported")
+                length = response.headers.get("Content-Length")
+                if length is not None:
+                    length = length.strip()
+                    if not length.isascii() or not length.isdecimal():
+                        raise ValueError("Invalid Safety advice length")
+                    if int(length) > MAX_RESPONSE_BYTES:
+                        raise ValueError("Safety advice exceeds the response limit")
                 body = bytearray()
-                async for chunk in response.aiter_bytes():
-                    if len(body) + len(chunk) > 32768:
+                # Bound the actual stream even when the advertised length is absent or inaccurate.
+                async for chunk in response.aiter_raw():
+                    if len(chunk) > MAX_RESPONSE_BYTES - len(body):
                         raise ValueError("Safety advice exceeds the response limit")
                     body.extend(chunk)
         choice = json.loads(body)["choices"][0]
