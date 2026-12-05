@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from starlette.responses import JSONResponse
 
 from apps.mvp.advisor import LocalModelAdvisor
-from core.incidents.demo import REPAIR
+from core.incidents.demo import HOLD_LOG, REPAIR, STOPPED_LOG
 from executer.safety_checker import RuleBasedSafetyChecker, SafetyPolicy
 from executer.safety_checker.permissions import AgentRole
 from executer.server_mcp.Models import DiagnosticResult, ExecutionResult
@@ -47,10 +47,13 @@ class DemoService:
     repair_succeeds: bool = True
     transient_failure: bool = False
     uncertain_result: bool = False
+    maintenance_hold: bool = False
 
     async def execute(self, argv, *, request_id):
         if argv != REPAIR:
             return ExecutionResult(status="denied", error="Demo runner supports only repair")
+        if self.maintenance_hold:
+            return ExecutionResult(status="denied", error="Simulated maintenance hold active")
         if self.transient_failure:
             self.transient_failure = False
             return ExecutionResult(status="not_started", error="Simulated pre-action failure")
@@ -66,8 +69,10 @@ class DemoService:
         outputs = {
             "state": "running" if self.healthy else "stopped",
             "availability": "available" if self.healthy else "unavailable",
-            "logs": "Simulated service ready" if self.healthy else "Simulated service stopped",
+            "logs": "Simulated service ready" if self.healthy else STOPPED_LOG,
         }
+        if self.maintenance_hold:
+            outputs["logs"] = HOLD_LOG
         return DiagnosticResult(
             status="succeeded",
             kind=kind,
@@ -80,12 +85,13 @@ class DemoService:
 def configured_executor(diagnostic_token, worker_token, *, journal=None,
                         fixture="recovery", advisor="disabled", advisor_url=None,
                         advisor_model=None):
-    if fixture not in {"recovery", "deny", "transient", "uncertain"}:
+    if fixture not in {"recovery", "deny", "transient", "uncertain", "maintenance"}:
         raise ValueError("Invalid SPAS simulator fixture")
     if advisor not in {"disabled", "review", "local-model"}:
         raise ValueError("Invalid SPAS offline safety advisor")
     resource = DemoService(transient_failure=fixture == "transient",
-                           uncertain_result=fixture == "uncertain")
+                           uncertain_result=fixture == "uncertain",
+                           maintenance_hold=fixture == "maintenance")
     rules = RuleBasedSafetyChecker(SafetyPolicy(demo_simulation=fixture != "deny",
                                                containers={"demo-service"}))
     analyzer = None

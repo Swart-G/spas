@@ -4,6 +4,7 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from shared.contracts.knowledge import DiagnosticKnowledgeEvidence
 from shared.contracts.snapshots import SnapshotData
 
 
@@ -15,6 +16,7 @@ class _StageData(BaseModel):
 
 class DiagnosisData(_StageData):
     root_cause: str = Field(min_length=1)
+    knowledge_evidence: DiagnosticKnowledgeEvidence | None = None
 
 
 class RemediationData(_StageData):

@@ -4,10 +4,31 @@ import time
 from math import isfinite
 from uuid import UUID
 
+from pydantic import TypeAdapter, ValidationError
+
 from agents.worker.planner import RemediationPlan
-from core.incidents.demo import HEALTHY, REPAIR, RUNBOOK, SERVICE, STOPPED
+from core.incidents.demo import (
+    HEALTHY,
+    HOLD_LOG,
+    MAINTENANCE_HOLD,
+    REPAIR,
+    ROOT_CAUSES,
+    RUNBOOK,
+    SERVICE,
+    STOPPED,
+    STOPPED_LOG,
+)
+from core.incidents.knowledge import search_allowed_instructions, search_verified_incidents
 from executer.server_mcp.Models import DiagnosticResult, ExecutionResult
+from shared.contracts.knowledge import (
+    MAX_INCIDENT_SOURCES,
+    DiagnosticKnowledgeEvidence,
+    InstructionSearchEvidence,
+    VerifiedIncidentSource,
+)
 from shared.contracts.messages import AgentMessage, AgentResult, RoleEnum, StageEnum
+
+CANDIDATES = TypeAdapter(list[VerifiedIncidentSource])
 
 
 class TriageAgent:
@@ -89,6 +110,10 @@ class DiagnosticAgent:
         }:
             return reply(message, {}, "Unsupported or inconsistent service observations")
         healthy = availability == "available"
+        hold = observations["logs"] == HOLD_LOG
+        stop_evidence = observations["logs"] in (STOPPED_LOG, HOLD_LOG)
+        if (healthy and hold) or (not healthy and not stop_evidence):
+            return reply(message, {}, "Unsupported or inconsistent service observations")
         if message.stage == StageEnum.VERIFICATION:
             output = {
                 "resolved": healthy,
@@ -96,11 +121,33 @@ class DiagnosticAgent:
                 "metrics": observations,
             }
         else:
+            cause = "healthy" if healthy else "maintenance_hold" if hold else "ordinary_stop"
             output = {
-                "root_cause": "demo-service is healthy" if healthy else "demo-service is stopped",
+                "root_cause": ROOT_CAUSES[cause],
                 "metrics": {**observations, "healthy": healthy},
             }
+            if "knowledge_candidates" in message.payload:
+                candidates = message.model_dump()["payload"]["knowledge_candidates"]
+                sources = self._verified_sources(candidates, message.incident_id)
+                evidence = DiagnosticKnowledgeEvidence(
+                    cause=cause,
+                    incidents=search_verified_incidents(cause, sources),
+                    instructions=InstructionSearchEvidence(
+                        source_ids=tuple(item.id for item in search_allowed_instructions(cause)),
+                    ),
+                )
+                output["knowledge_evidence"] = evidence.model_dump(mode="json")
         return reply(message, output)
+
+    @staticmethod
+    def _verified_sources(candidates, incident_id):
+        if not isinstance(candidates, list) or len(candidates) > MAX_INCIDENT_SOURCES:
+            return []
+        try:
+            return [item for item in CANDIDATES.validate_python(candidates)
+                    if item.incident_id != incident_id]
+        except ValidationError:
+            return []
 
 
 class WorkerAgent:
@@ -122,6 +169,8 @@ class WorkerAgent:
             return reply(message, {}, "Worker attempt ledger is full")
         self.attempted.add(key)
         cause = message.payload.get("root_cause")
+        if cause == MAINTENANCE_HOLD:
+            return reply(message, {"action_taken": "Maintenance hold preserved"})
         if cause not in {STOPPED, HEALTHY}:
             return reply(message, {}, "No approved runbook for this diagnosis")
         refs = list(message.payload.get("knowledge_refs", ())) if cause == STOPPED else []

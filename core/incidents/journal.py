@@ -11,8 +11,9 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict
 
-from core.incidents.demo import DESCRIPTION, HEALTHY, REPAIR, RUNBOOK, SERVICE, STOPPED, TITLE
+from core.incidents.demo import DESCRIPTION, REPAIR, ROOT_CAUSES, RUNBOOK, SERVICE, STOPPED, TITLE
 from core.incidents.models import Incident, IncidentStatus
+from shared.contracts.knowledge import DiagnosticKnowledgeEvidence, VerifiedIncidentSource
 from shared.contracts.messages import AgentMessage, StageEnum
 from shared.time import utc_now
 
@@ -90,15 +91,6 @@ class JournalEvent(BaseModel):
     message_id: UUID | None
     status: IncidentStatus
     reason: str | None
-
-
-class MemoryHint(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    incident_id: UUID
-    service: Literal["demo-service"] = SERVICE
-    cause: Literal["demo-service is stopped"] = STOPPED
-    runbook: Literal["demo-service-v1"] = RUNBOOK
-    outcome: Literal["verified_recovery"] = "verified_recovery"
 
 
 def identifier(value):
@@ -180,9 +172,11 @@ def safe_snapshot(incident):
         execution_results=receipts(data["execution_results"]),
         verification=verification_data(data["verification"]),
     )
-    if data["root_cause"] not in (STOPPED, HEALTHY):
+    if data["root_cause"] not in ROOT_CAUSES.values():
         data["root_cause"] = None
-    if data["action_taken"] not in ("Simulated repair executed", "No change required"):
+    if data["action_taken"] not in (
+        "Simulated repair executed", "No change required", "Maintenance hold preserved"
+    ):
         data["action_taken"] = None
     if data["last_error"] not in EVENT_REASONS:
         data["last_error"] = "stage_failed" if data["last_error"] else None
@@ -198,8 +192,11 @@ def safe_snapshot(incident):
             }
         else:
             output = {"metrics": facts(raw.get("metrics", raw))}
-            if raw.get("root_cause") in (STOPPED, HEALTHY):
+            if raw.get("root_cause") in ROOT_CAUSES.values():
                 output["root_cause"] = raw["root_cause"]
+            if stage == StageEnum.DIAGNOSIS and raw.get("knowledge_evidence") is not None:
+                evidence = DiagnosticKnowledgeEvidence.model_validate(raw["knowledge_evidence"])
+                output["knowledge_evidence"] = evidence.model_dump(mode="json")
         item["output_data"] = output
         item["error_message"] = "stage_failed" if item["error_message"] else None
     return data
@@ -328,7 +325,7 @@ class Journal:
                 AND status = 'resolved' AND id != ? ORDER BY updated_at DESC, id LIMIT ?""",
                 (cause, str(exclude or ""), limit),
             ).fetchall()
-        return [MemoryHint(incident_id=row["id"]) for row in rows]
+        return [VerifiedIncidentSource(incident_id=row["id"]) for row in rows]
 
     def events(self, incident_id, limit=100):
         with self.connection() as db:

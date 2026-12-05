@@ -6,10 +6,11 @@ from math import isfinite
 from types import MappingProxyType
 from uuid import UUID
 
-from core.incidents.demo import DESCRIPTION, REPAIR, RUNBOOK, STOPPED, TITLE
+from core.incidents.demo import DESCRIPTION, REPAIR, ROOT_CAUSES, RUNBOOK, STOPPED, TITLE
 from core.incidents.journal import identifier
 from core.incidents.models import Incident, IncidentStatus
 from shared.contracts.agents import Agent, validate_agent_result
+from shared.contracts.knowledge import MAX_INCIDENT_SOURCES
 from shared.contracts.messages import AgentMessage, AgentResult, RoleEnum, StageEnum
 from shared.contracts.workflow import DiagnosisData, RemediationData, VerificationData
 from shared.time import utc_now
@@ -148,8 +149,6 @@ class Orchestrator:
                 incident.last_error = "awaiting_reconciliation"
                 self._save(incident, "blocked", stage=stage, reason=incident.last_error)
                 return False
-            hints = self.journal.similar(incident.root_cause, exclude=incident.incident_id)
-            incident.knowledge_refs = [hint.incident_id for hint in hints]
         message = None
         dispatched = False
         checkpoint = "finished"
@@ -206,7 +205,7 @@ class Orchestrator:
                 if not result.is_success and not self._confirmed_no_action(result):
                     incident.reconciliation_required = True
                     reason = "execution_unconfirmed"
-            self._handle_agent_result(incident, result)
+            self._handle_agent_result(incident, result, message)
             if reason:
                 incident.last_error = reason
             return incident.status != IncidentStatus.FAILED
@@ -284,8 +283,7 @@ class Orchestrator:
             raise ValueError("Diagnostics unavailable")
         return message, DiagnosisData.model_validate(dict(result.output_data))
 
-    @staticmethod
-    def _prepare_message(incident: Incident) -> AgentMessage:
+    def _prepare_message(self, incident: Incident) -> AgentMessage:
         config = {
             StageEnum.TRIAGE: (
                 IncidentStatus.NEW,
@@ -322,6 +320,14 @@ class Orchestrator:
             incident.action_taken and incident.action_taken.strip()
         ):
             raise ValueError("A recorded action is required before verification")
+        knowledge = {}
+        if incident.next_stage == StageEnum.DIAGNOSIS and self.journal is not None:
+            candidates = self.journal.similar(
+                STOPPED, exclude=incident.incident_id, limit=MAX_INCIDENT_SOURCES
+            )
+            knowledge["knowledge_candidates"] = [
+                item.model_dump(mode="json") for item in candidates
+            ]
         return AgentMessage(
             incident_id=incident.incident_id,
             receiver=receiver,
@@ -338,6 +344,7 @@ class Orchestrator:
                 "history": [item.model_dump(mode="json") for item in incident.history],
                 "attempt": incident.attempt,
                 "knowledge_refs": [str(case) for case in incident.knowledge_refs],
+                **knowledge,
             },
         )
 
@@ -381,7 +388,9 @@ class Orchestrator:
             task.exception()
 
     @staticmethod
-    def _handle_agent_result(incident: Incident, result: AgentResult) -> None:
+    def _handle_agent_result(
+        incident: Incident, result: AgentResult, message: AgentMessage
+    ) -> None:
         if result.stage == StageEnum.REMEDIATION:
             incident.remediation_plan = result.output_data.get("plan", {})
             incident.execution_results = list(result.output_data.get("execution_results", []))
@@ -396,7 +405,20 @@ class Orchestrator:
             incident.metrics_log = {**incident.metrics_log, **result.output_data}
             incident.next_stage = StageEnum.DIAGNOSIS
         elif result.stage == StageEnum.DIAGNOSIS:
-            data = DiagnosisData.model_validate(dict(result.output_data))
+            data = DiagnosisData.model_validate(result.model_dump()["output_data"])
+            evidence = data.knowledge_evidence
+            refs = []
+            if evidence is not None:
+                supplied = message.payload.get("knowledge_candidates", ())
+                ids = {item["incident_id"] for item in supplied}
+                cited = evidence.incidents.source_ids + evidence.incidents.conflicting_source_ids
+                if ROOT_CAUSES[evidence.cause] != data.root_cause or any(
+                    str(item) not in ids for item in cited
+                ):
+                    raise ValueError("Invalid Diagnostic knowledge provenance")
+                if evidence.cause == "ordinary_stop":
+                    refs = list(evidence.incidents.source_ids)
+            incident.knowledge_refs = refs
             incident.metrics_log = {**incident.metrics_log, **data.metrics}
             incident.root_cause = data.root_cause
             incident.update_status(IncidentStatus.REMEDIATING)

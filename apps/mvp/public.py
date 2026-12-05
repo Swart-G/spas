@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import asdict
 from math import isfinite
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
@@ -12,9 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import JSONResponse
 
-from core.incidents.demo import DESCRIPTION, HEALTHY, RUNBOOK, SERVICE, STOPPED, TITLE
+from core.incidents.demo import DESCRIPTION, HEALTHY, ROOT_CAUSES, STOPPED, TITLE
 from core.incidents.journal import Journal, NoteInput, safe_snapshot
+from core.incidents.knowledge import ALLOWED_INSTRUCTIONS
 from core.orchestrator.engine import Orchestrator
+from shared.contracts.knowledge import InstructionID
 from shared.time import utc_now
 
 Key = Annotated[UUID | None, Header(alias="Idempotency-Key")]
@@ -92,7 +95,7 @@ def create_public_app(agents, *, journal: Journal | None = None, executor=None, 
             message, observation = await orchestrator.observe(incident_id)
         except Exception as exc:
             raise HTTPException(503, "Validated simulator observation unavailable") from exc
-        if observation.root_cause not in (STOPPED, HEALTHY):
+        if observation.root_cause not in ROOT_CAUSES.values():
             raise HTTPException(503, "Unsupported simulator observation")
         return message, observation
 
@@ -164,10 +167,18 @@ def create_public_app(agents, *, journal: Journal | None = None, executor=None, 
 
     @app.get("/incidents/{incident_id}/audit")
     async def incident_audit(incident_id: UUID):
-        find(incident_id)
+        incident = safe_snapshot(find(incident_id))
         return {
             "events": journal.events(incident_id),
             "executor": journal.execution_audit(incident_id),
+            "diagnostic_knowledge": [
+                {
+                    "message_id": stage["message_id"],
+                    "evidence": stage["output_data"]["knowledge_evidence"],
+                }
+                for stage in incident["history"]
+                if "knowledge_evidence" in stage["output_data"]
+            ],
         }
 
     @app.get("/incidents/{incident_id}/notes")
@@ -187,18 +198,9 @@ def create_public_app(agents, *, journal: Journal | None = None, executor=None, 
     async def search(symptom: Literal["stopped", "healthy"], limit: Limit = 10):
         return journal.similar(STOPPED if symptom == "stopped" else HEALTHY, limit=limit)
 
-    @app.get("/knowledge/runbooks/demo-service-v1")
-    async def runbook():
-        return {
-            "id": RUNBOOK,
-            "service": SERVICE,
-            "diagnosis": STOPPED,
-            "procedure": [
-                "Confirm stopped and unavailable using fresh observations",
-                "Ask Executor for the fixed simulator transition under current policy",
-                "Read running and available independently before resolving",
-            ],
-        }
+    @app.get("/knowledge/runbooks/{instruction_id}")
+    async def runbook(instruction_id: InstructionID):
+        return asdict(next(item for item in ALLOWED_INSTRUCTIONS if item.id == instruction_id))
 
     @app.get("/knowledge/notes")
     async def search_notes(

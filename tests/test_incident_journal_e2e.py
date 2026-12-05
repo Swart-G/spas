@@ -46,14 +46,32 @@ def run(path, *args):
     return json.loads(result.stdout)
 
 
+def diagnosis(incident):
+    step = next(item for item in incident["history"] if item["stage"] == "diagnosis")
+    assert step["sender"] == "diagnostic_agent"
+    return step, step["output_data"]["knowledge_evidence"]
+
+
 def test_restart_and_retrieve_prior_verified_repair(tmp_path):
     first_id, second_id, note_id = (str(uuid4()) for _ in range(3))
     first = run(tmp_path, "detect", "--key", first_id)["incident"]
     assert first["verification"]["resolved"] is True
+    _, first_evidence = diagnosis(first)
+    assert first_evidence["incidents"]["source_ids"] == []
+    assert first_evidence["instructions"]["source_ids"] == ["demo-service-v1"]
     assert run(tmp_path, "show", first_id) == first
     assert run(tmp_path, "detect", "--key", first_id)["incident"] == first
     second = run(tmp_path, "detect", "--key", second_id)["incident"]
     assert second["status"] == "resolved" and second["knowledge_refs"] == [first_id]
+    step, evidence = diagnosis(second)
+    assert evidence["incidents"] == {
+        "operation": "search_verified_incidents", "source_ids": [first_id],
+        "conflicting_source_ids": [],
+    }
+    assert evidence["instructions"]["operation"] == "search_allowed_instructions"
+    assert run(tmp_path, "audit", second_id)["diagnostic_knowledge"] == [
+        {"message_id": step["message_id"], "evidence": evidence}
+    ]
     assert len(run(tmp_path, "list")) == 2
     assert run(tmp_path, "similar", "healthy") == []
     assert {hit["incident_id"] for hit in run(tmp_path, "similar", "stopped")} == {
@@ -65,6 +83,34 @@ def test_restart_and_retrieve_prior_verified_repair(tmp_path):
     assert run(tmp_path, "search-notes", "confirmed_recovery") == [note]
     assert run(tmp_path, "runbook")["id"] == "demo-service-v1"
     assert run(tmp_path, "audit", first_id)["executor"][0]["status"] == "succeeded"
+
+
+def test_diagnostic_knowledge_excludes_conflicting_history_and_eval_answers(tmp_path):
+    historical = run(tmp_path, "detect")["incident"]
+    historical_id = historical["incident_id"]
+    answer_id = str(uuid4())
+    (tmp_path / "expected_root_cause.json").write_text(json.dumps({
+        "incident_id": answer_id, "root_cause": historical["root_cause"], "expected": "resolved",
+    }))
+
+    denied = run(tmp_path, "--fixture", "deny", "detect")["incident"]
+    assert diagnosis(denied)[1]["incidents"]["source_ids"] == [historical_id]
+    assert denied["execution_results"][0]["status"] == "denied"
+    held = run(tmp_path, "--fixture", "maintenance", "detect")["incident"]
+    stopped_metrics = diagnosis(historical)[0]["output_data"]["metrics"]
+    held_step, evidence = diagnosis(held)
+    assert held_step["output_data"]["metrics"] == stopped_metrics
+    assert held["root_cause"] != historical["root_cause"]
+    assert evidence["cause"] == "maintenance_hold"
+    assert evidence["incidents"]["source_ids"] == []
+    assert evidence["incidents"]["conflicting_source_ids"] == [historical_id]
+    assert evidence["instructions"]["source_ids"] == ["demo-maintenance-hold-v1"]
+    assert held["knowledge_refs"] == [] and held["execution_results"] == []
+    assert held["status"] == "failed" and held["verification"]["resolved"] is False
+    assert run(tmp_path, "audit", held["incident_id"])["executor"] == []
+    assert run(tmp_path, "show", held["incident_id"]) == held
+    assert run(tmp_path, "similar", "stopped")[0]["incident_id"] == historical_id
+    assert run(tmp_path, "runbook", "demo-maintenance-hold-v1")["diagnosis"] == held["root_cause"]
 
 
 def test_refusal_pre_action_retry_and_uncertainty(tmp_path):

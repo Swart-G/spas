@@ -19,6 +19,8 @@ spas detect --key "$first"
 spas show "$first"
 spas detect --key "$second"
 spas similar stopped
+spas --fixture maintenance detect
+spas runbook demo-maintenance-hold-v1
 spas note "$first" confirmed_recovery
 spas search-notes confirmed_recovery
 spas audit "$second"
@@ -38,6 +40,12 @@ spas metrics
 возвращает этот результат. `reconcile` запрашивает новое read-only наблюдение и
 фиксирует сверку оператора. Итог первого действия при этом остаётся неизвестным.
 
+Фикстура `maintenance` показывает те же `stopped` и `unavailable`, что и обычная
+остановка. Свежая запись об удержании на обслуживании определяет другую причину.
+Аудит содержит предыдущие ID в `conflicting_source_ids`, инструкцию
+`demo-maintenance-hold-v1` и пустой реестр действий. Результат закрывается как
+`failed` с отрицательной Verification.
+
 В CLI без `--url` каждый процесс создаёт новый экземпляр симулятора и открывает
 существующий журнал. Сетевой режим держит один экземпляр до завершения процесса.
 Для фонового обнаружения в нём задайте `serve --poll-seconds 2`. В Compose тот же
@@ -51,7 +59,7 @@ spas metrics
 | Создание, списки и карточка | `POST /incidents`, `GET /incidents`, `GET /incidents/{id}` | `create`, `list`, `show ID` |
 | Возобновление готового этапа | `POST /incidents/{id}/process` | `process ID` |
 | Аудит и сверка неизвестного результата | `GET /incidents/{id}/audit`, `POST /incidents/{id}/reconcile` | `audit ID`, `reconcile ID` |
-| Похожие подтверждённые кейсы и инструкция | `GET /knowledge/search?symptom=stopped`, `GET /knowledge/runbooks/demo-service-v1` | `similar stopped`, `runbook` |
+| Похожие подтверждённые кейсы и инструкции | `GET /knowledge/search?symptom=stopped`, `GET /knowledge/runbooks/{instruction_id}` | `similar stopped`, `runbook [ID]` |
 | Безопасные заметки | `POST /incidents/{id}/notes`, `GET /incidents/{id}/notes`, `GET /knowledge/notes?observation=confirmed_recovery` | `note ID confirmed_recovery`, `notes ID`, `search-notes confirmed_recovery` |
 | Инженерные метрики | `GET /incident-metrics` | `metrics` |
 
@@ -62,6 +70,25 @@ spas metrics
 синтетической фикстуры. Заметки используют четыре типизированные метки без
 произвольного текста. SQLite хранит только структурированные наблюдения,
 коды решений, корреляционные ID, статус Verification и ссылки на знания.
+
+## Интерфейс Knowledge для Diagnostic
+
+Снимок источников передаётся по существующему A2A-запросу из SQLite Orchestrator.
+Он содержит до трёх ранее подтверждённых восстановлений симулятора и исключает
+текущий инцидент. В DIAGNOSIS сначала проверяются свежесть и согласованность трёх
+наблюдений. Затем Diagnostic вызывает две ограниченные read-only операции.
+
+| Операция | Область поиска и результат |
+| --- | --- |
+| `search_verified_incidents` | Принимает типизированный снимок и сопоставляет записи с уже установленной причиной. Возвращает ID совместимых инцидентов и отдельно ID случаев с тем же симптомом и несовместимой причиной. |
+| `search_allowed_instructions` | Ищет по причине в явном локальном каталоге `demo-service-v1` и `demo-maintenance-hold-v1`. |
+
+Имена операций и ID источников входят в `knowledge_evidence` ответа Diagnostic
+и в `diagnostic_knowledge` аудита, где результат привязан к `message_id`. Worker
+получает только совместимые ссылки. Verification читает текущее состояние через
+MCP. Код Safety и её входы прежние. Diagnostic использует переданный снимок и
+встроенный каталог без доступа к файлу SQLite, обхода каталогов и новых сетевых
+соединений. Файлы с эталонными результатами тестов отсутствуют среди источников.
 
 `local serve` слушает `127.0.0.1`. Для Compose выберите своё имя проекта, тег
 образа и свободный локальный порт, чтобы не пересекаться с другими запусками.
@@ -96,7 +123,7 @@ docker compose -p spas-complete-local --env-file .env.mvp -f compose.mvp.yaml do
 | --- | --- | --- |
 | Обнаружение и полный цикл A2A | Детектор, HTTP Orchestrator, Diagnostic, Worker, Executor MCP и повторное независимое наблюдение. | `test_periodic_detector_runs_pipeline_without_post` и `test_durable_pipeline_over_separate_http_processes`. |
 | Сохранение после инцидента и восстановление процесса | Миграция SQLite `user_version=1`, снимки до отправки действия, типизированные события, постоянный реестр попыток. | `test_restart_and_retrieve_prior_verified_repair`, реальное завершение дочернего процесса в `test_killed_after_action_but_before_worker_reply`. |
-| Memory и Knowledge | Поиск по точному признаку отказа симулятора среди реально восстановленных случаев, заметки и локальная инструкция. До трёх UUID передаются Worker в следующем цикле как подсказки для планирования. | `test_worker_plans_with_prior_reference_and_drops_raw_proposal` и CLI-поиск после рестарта. |
+| Memory и Knowledge | Diagnostic вызывает именованные операции поиска подтверждённых инцидентов и локальных инструкций. Worker использует подходящие UUID при планировании. | Два отдельных процесса в `test_restart_and_retrieve_prior_verified_repair`, отрицательный контроль с удержанием на обслуживании и проверка входа Worker. |
 | RePlanning после штатной неудачи | Одна новая диагностика и одна новая попытка только после `not_started` от Executor. Неизвестный результат блокирует повторы и новые изменения до сверки. | `test_refusal_pre_action_retry_and_uncertainty`. |
 | Safety, совет анализатора и аудит | Правила, необязательный локальный совет модели, фиксированное действие симулятора, роли MCP и привязка квитанции к запросу. | Отказ, review, синтетический адаптер модели и существующие регрессии маршрутизации, Safety и replay. |
 | Изоляция, Compose и метрики | Loopback, внутренний Executor, постоянные тома, счётчики статусов и длительности этапов. | Проверка YAML Compose и сквозной тест четырёх отдельных процессов. Контейнерный запуск в этой сессии не выполнялся. |
@@ -107,11 +134,12 @@ docker compose -p spas-complete-local --env-file .env.mvp -f compose.mvp.yaml do
 [план интеграции](https://app.notion.com/p/3f69f73a0d7980898d35d47726deb2c6),
 [задача о первом прототипе](https://app.notion.com/p/3f99f73a0d7980eeacf4fb6036bdb077).
 
-По переданному позднему описанию Knowledge включает поиск причин, решений и
-документов. Здесь есть узкий поиск по известному отказу и версия runbook, которая
-воспроизводится локально. Универсальный индекс произвольных документов и отдельный
-Agentic RAG не подтверждены как обязательства первого плана. В доступных страницах
-и локальных ветках также не найдено обязательство выпускать центральную панель,
+Отдельный блок хранения и поиска для Agentic RAG предложен в обсуждении
+архитектуры. Текущий срез покрывает проверенные инциденты и явный каталог для
+Diagnostic. Расширение каталога и модельный выбор поисковых операций остаются
+за пределами этого среза. [Обсуждение блока Knowledge](https://chatgpt.com/c/6ab50aac-b77c-83ed-b2a7-4daf56a16208?messageId=56af8368-94ef-4a51-87f8-974a6a90b00e).
+
+В доступных страницах и локальных ветках не найдено обязательство выпускать центральную панель,
 mesh, отдельные мобильный и web-клиенты, IDE-интеграцию или Telegram. Первый созвон
 упоминает VS Code как инструмент команды. На этой версии просмотр, поиск и аудит
 доступны в API/CLI. Сравнение моделей и заявленная экономия требуют отдельной живой

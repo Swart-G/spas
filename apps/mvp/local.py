@@ -21,10 +21,11 @@ from apps.mvp.executor import configured_executor
 from apps.mvp.public import create_public_app
 from apps.mvp.service import create_agent_app
 from core.incidents.journal import Journal
+from core.incidents.knowledge import ALLOWED_INSTRUCTIONS
 from shared.contracts.messages import RoleEnum
 
 OBSERVATIONS = ("confirmed_outage", "confirmed_recovery", "follow_up_needed", "false_alarm")
-FIXTURES = ("recovery", "deny", "transient", "uncertain")
+FIXTURES = ("recovery", "deny", "transient", "uncertain", "maintenance")
 
 
 def local_app(
@@ -107,7 +108,7 @@ def request(args):
         "reconcile": ("POST", prefix + "/reconcile"),
         "similar": ("GET", "/knowledge/search"),
         "metrics": ("GET", "/incident-metrics"),
-        "runbook": ("GET", "/knowledge/runbooks/demo-service-v1"),
+        "runbook": ("GET", f"/knowledge/runbooks/{getattr(args, 'instruction', '')}"),
     }
     method, path = paths[args.command]
     options = {}
@@ -158,8 +159,12 @@ def main(argv=None):
         commands.add_parser(command).add_argument("--key", type=UUID)
     for command in ("show", "process", "audit", "notes", "reconcile"):
         commands.add_parser(command).add_argument("id", type=UUID)
-    for command in ("list", "metrics", "runbook"):
+    for command in ("list", "metrics"):
         commands.add_parser(command)
+    commands.add_parser("runbook").add_argument(
+        "instruction", nargs="?", default="demo-service-v1",
+        choices=[item.id for item in ALLOWED_INSTRUCTIONS],
+    )
     commands.add_parser("similar").add_argument("symptom", choices=("stopped", "healthy"))
     commands.add_parser("search-notes").add_argument("observation", choices=OBSERVATIONS)
     note = commands.add_parser("note")

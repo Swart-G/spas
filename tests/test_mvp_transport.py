@@ -136,6 +136,9 @@ def test_durable_pipeline_over_separate_http_processes(deployed, tmp_path):
         assert result["status"] == "resolved" and result["verification"]["resolved"]
         assert client.get(f"/incidents/{key}").json() == result
         assert client.get("/knowledge/search?symptom=stopped").json()[0]["incident_id"] == key
-        assert client.get(f"/incidents/{key}/audit").json()["events"][-1]["status"] == "resolved"
+        audit = client.get(f"/incidents/{key}/audit").json()
+        assert audit["events"][-1]["status"] == "resolved"
+        diagnosis_event, = audit["diagnostic_knowledge"]
+        assert diagnosis_event["evidence"]["instructions"]["source_ids"] == ["demo-service-v1"]
     receipt, = Journal(tmp_path / "execution.sqlite3").execution_audit(key)
     assert receipt["request_id"] == result["execution_results"][0]["request_id"]
