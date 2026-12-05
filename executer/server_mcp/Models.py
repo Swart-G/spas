@@ -47,6 +47,7 @@ class ExecutionContext(BaseModel):
 
     incident_id: ContextText
     reason: ContextText
+    attempt: int = Field(default=1, strict=True, ge=1, le=2)
 
 
 class ExecutionResult(BaseModel):
@@ -72,6 +73,8 @@ class ExecutionResult(BaseModel):
         "denied",
         "approval_required",
         "timed_out",
+        "not_started",
+        "unknown",
         "error",
     ]
 

@@ -1,7 +1,7 @@
 name: spas-mvp
 
 x-service: &service
-  image: spas-mvp:local
+  image: ${SPAS_MVP_IMAGE:-spas-mvp:local}
   build:
     context: .
     dockerfile: apps/mvp/Dockerfile
@@ -22,7 +22,7 @@ x-service: &service
 
 services:
   gateway-init:
-    image: spas-mvp:local
+    image: ${SPAS_MVP_IMAGE:-spas-mvp:local}
     build:
       context: .
       dockerfile: apps/mvp/Dockerfile
@@ -47,8 +47,12 @@ services:
     <<: *service
     environment:
       SPAS_COMPONENT: executor
+      SPAS_EXECUTION_DB: /home/spas/.local/state/spas/execution-journal/executions.sqlite3
+      SPAS_DEMO_FIXTURE: ${SPAS_DEMO_FIXTURE:-recovery}
+      SPAS_SAFETY_ADVISOR: ${SPAS_SAFETY_ADVISOR:-disabled}
       DIAGNOSTIC_TOKEN: ${DIAGNOSTIC_TOKEN:?Set DIAGNOSTIC_TOKEN in .env.mvp}
       WORKER_TOKEN: ${WORKER_TOKEN:?Set WORKER_TOKEN in .env.mvp}
+    volumes: [execution-journal:/home/spas/.local/state/spas/execution-journal]
     networks: [execution]
   diagnostic:
     <<: *service
@@ -80,9 +84,12 @@ services:
     <<: *service
     environment:
       SPAS_COMPONENT: orchestrator
+      SPAS_INCIDENT_DB: /home/spas/.local/state/spas/incident-journal/incidents.sqlite3
+      SPAS_DETECT_INTERVAL: ${SPAS_DETECT_INTERVAL:-0}
       DIAGNOSTIC_AGENT_TOKEN: ${DIAGNOSTIC_AGENT_TOKEN}
       WORKER_AGENT_TOKEN: ${WORKER_AGENT_TOKEN}
-    ports: ["127.0.0.1:8010:8000"]
+    volumes: [incident-journal:/home/spas/.local/state/spas/incident-journal]
+    ports: ["127.0.0.1:${SPAS_LOCAL_PORT:-8010}:8000"]
     networks: [agents, ingress]
     depends_on:
       diagnostic:
@@ -99,3 +106,5 @@ networks:
   gateway: {}
 volumes:
   gateway-state: {}
+  incident-journal: {}
+  execution-journal: {}

@@ -6,6 +6,8 @@ from math import isfinite
 from types import MappingProxyType
 from uuid import UUID
 
+from core.incidents.demo import DESCRIPTION, REPAIR, RUNBOOK, STOPPED, TITLE
+from core.incidents.journal import identifier
 from core.incidents.models import Incident, IncidentStatus
 from shared.contracts.agents import Agent, validate_agent_result
 from shared.contracts.messages import AgentMessage, AgentResult, RoleEnum, StageEnum
@@ -24,10 +26,13 @@ class Orchestrator:
         *,
         cleanup_timeout: float = 10.0,
         agents: Mapping[RoleEnum, Agent] | None = None,
+        journal=None,
     ):
         self.storage: dict[UUID, Incident] = {}
         self.agent_timeout = agent_timeout
         self.cleanup_timeout = cleanup_timeout
+        self.journal = journal
+        self.journal_failed = False
 
         self._agents: dict[RoleEnum, Agent] = {}
         if agents is not None:
@@ -87,8 +92,20 @@ class Orchestrator:
             raise ValueError("cleanup_timeout must be finite and greater than zero")
         self._cleanup_timeout = value
 
-    async def create_incident(self, title: str, description: str) -> Incident:
-        incident = Incident(title=title, description=description)
+    def restore(self):
+        self.storage = self.journal.restore()
+        self._locks = {key: asyncio.Lock() for key in self.storage}
+
+    async def create_incident(
+        self, title: str, description: str, *, key: UUID | None = None
+    ) -> Incident:
+        if key in self.storage:
+            return self.storage[key]
+        fields = {"incident_id": key} if key else {}
+        if self.journal is not None:
+            title, description = TITLE, DESCRIPTION
+        incident = Incident(title=title, description=description, **fields)
+        self._save(incident, "created")
         self.storage[incident.incident_id] = incident
         self._locks[incident.incident_id] = asyncio.Lock()
         return incident
@@ -107,8 +124,8 @@ class Orchestrator:
         if incident is None:
             raise ValueError(f"Incident not found: {incident_id}")
         async with self._locks[incident_id]:
-            # A bounded pipeline: verification failure never reruns remediation.
-            for _ in StageEnum:
+            # At most one extra diagnosis and one extra remediation.
+            for _ in range(len(StageEnum) + 2):
                 if not await self._execute_step(incident):
                     break
         return incident
@@ -120,9 +137,23 @@ class Orchestrator:
             return False
         if incident.status in (IncidentStatus.RESOLVED, IncidentStatus.FAILED):
             return False
+        if self.journal_failed:
+            raise RuntimeError("The incident journal needs recovery before processing")
 
         stage = incident.next_stage
         previous_status = incident.status
+        if self.journal is not None and stage == StageEnum.REMEDIATION:
+            if any(item.reconciliation_required for item in self.storage.values()):
+                incident.update_status(IncidentStatus.FAILED)
+                incident.last_error = "awaiting_reconciliation"
+                self._save(incident, "blocked", stage=stage, reason=incident.last_error)
+                return False
+            hints = self.journal.similar(incident.root_cause, exclude=incident.incident_id)
+            incident.knowledge_refs = [hint.incident_id for hint in hints]
+        message = None
+        dispatched = False
+        checkpoint = "finished"
+        reason = None
 
         caller = asyncio.current_task()
         cancel_requests = caller.cancelling() if caller is not None else 0
@@ -133,13 +164,15 @@ class Orchestrator:
         agent_task = None
         try:
             message = self._prepare_message(incident)
-            if stage == StageEnum.TRIAGE:
-                incident.update_status(IncidentStatus.INVESTIGATING)
-            incident.last_error = None
             agent = self._agents.get(message.receiver)
             if agent is None:
                 raise ValueError(f"No agent registered for {message.receiver.value}")
             self._validate_agent(message.receiver, agent)
+            self._save(incident, "dispatch", message=message)
+            dispatched = True
+            if stage == StageEnum.TRIAGE:
+                incident.update_status(IncidentStatus.INVESTIGATING)
+            incident.last_error = None
             loop = asyncio.get_running_loop()
             execution_deadline = loop.time() + self.agent_timeout
             deadline = asyncio.timeout_at(execution_deadline)
@@ -160,7 +193,22 @@ class Orchestrator:
                 raise TimeoutError("Agent processing timed out")
 
             result = validate_agent_result(message, result)
+            if self.journal is not None and stage == StageEnum.REMEDIATION:
+                if self._can_replan(incident, result):
+                    incident.history.append(result)
+                    incident.remediation_plan = result.output_data["plan"]
+                    incident.execution_results = list(result.output_data["execution_results"])
+                    incident.update_status(IncidentStatus.INVESTIGATING)
+                    incident.next_stage = StageEnum.DIAGNOSIS
+                    incident.attempt += 1
+                    checkpoint, reason = "replan", "fixture_not_started"
+                    return True
+                if not result.is_success and not self._confirmed_no_action(result):
+                    incident.reconciliation_required = True
+                    reason = "execution_unconfirmed"
             self._handle_agent_result(incident, result)
+            if reason:
+                incident.last_error = reason
             return incident.status != IncidentStatus.FAILED
 
         except asyncio.CancelledError:
@@ -170,6 +218,9 @@ class Orchestrator:
             incident.last_error = (
                 None if retryable else "Agent cancellation left cleanup or remediation unconfirmed"
             )
+            if self.journal is not None and dispatched and stage == StageEnum.REMEDIATION:
+                incident.reconciliation_required = True
+                reason = incident.last_error = "execution_unconfirmed"
             raise
 
         except Exception as exc:
@@ -181,11 +232,57 @@ class Orchestrator:
                 else IncidentStatus.FAILED
             )
             incident.last_error = str(exc) or type(exc).__name__
+            if self.journal is not None and dispatched and stage == StageEnum.REMEDIATION:
+                incident.reconciliation_required = True
+                reason = incident.last_error = "execution_unconfirmed"
             if caller_was_cancelled():
                 # Cancellation received during cleanup must also propagate.
                 raise asyncio.CancelledError from exc
-            logger.error("Incident %s failed: %s", incident_id, incident.last_error)
+            logger.error("Incident %s failed: %s", incident_id,
+                         type(exc).__name__ if self.journal is not None else incident.last_error)
             return False
+        finally:
+            if not self.journal_failed:
+                self._save(incident, checkpoint, message=message, stage=stage, reason=reason)
+
+    def _save(self, incident, kind, **metadata):
+        if self.journal is not None:
+            if self.journal_failed:
+                raise RuntimeError("The incident journal needs recovery before processing")
+            try:
+                self.journal.save(incident, kind, **metadata)
+            except Exception:
+                self.journal_failed = True
+                raise
+
+    @staticmethod
+    def _confirmed_no_action(result):
+        plan = result.output_data.get("plan", {})
+        receipts = result.output_data.get("execution_results", ())
+        if not isinstance(plan, Mapping) or plan.get("runbook") != RUNBOOK:
+            return False
+        if plan.get("actions") != [list(REPAIR)] or len(receipts) != 1:
+            return False
+        receipt = receipts[0]
+        return (isinstance(receipt, Mapping) and receipt.get("argv") == list(REPAIR)
+                and receipt.get("status") in ("denied", "approval_required", "not_started")
+                and receipt.get("safety_checked") is True and identifier(receipt.get("request_id")))
+
+    @classmethod
+    def _can_replan(cls, incident, result):
+        return (not result.is_success and incident.attempt == 1 and incident.root_cause == STOPPED
+                and cls._confirmed_no_action(result)
+                and result.output_data["execution_results"][0]["status"] == "not_started")
+
+    async def observe(self, incident_id):
+        message = AgentMessage(incident_id=incident_id, receiver=RoleEnum.DIAGNOSTIC,
+                               stage=StageEnum.DIAGNOSIS, task_description="Observe demo service")
+        async with asyncio.timeout(self.agent_timeout):
+            observed = await self._agents[RoleEnum.DIAGNOSTIC].process(message)
+            result = validate_agent_result(message, observed)
+        if not result.is_success:
+            raise ValueError("Diagnostics unavailable")
+        return message, DiagnosisData.model_validate(dict(result.output_data))
 
     @staticmethod
     def _prepare_message(incident: Incident) -> AgentMessage:
@@ -239,6 +336,8 @@ class Orchestrator:
                 "plan": incident.remediation_plan,
                 "execution_results": incident.execution_results,
                 "history": [item.model_dump(mode="json") for item in incident.history],
+                "attempt": incident.attempt,
+                "knowledge_refs": [str(case) for case in incident.knowledge_refs],
             },
         )
 

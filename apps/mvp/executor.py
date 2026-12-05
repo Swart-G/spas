@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from fastapi import FastAPI
 from starlette.responses import JSONResponse
 
+from apps.mvp.advisor import LocalModelAdvisor
+from core.incidents.demo import REPAIR
 from executer.safety_checker import RuleBasedSafetyChecker, SafetyPolicy
 from executer.safety_checker.permissions import AgentRole
 from executer.server_mcp.Models import DiagnosticResult, ExecutionResult
@@ -29,6 +31,13 @@ class CheckedChain:
         return decision
 
 
+class ReviewAdvisor:
+    """Optional local review requirement for an otherwise allowed simulator action."""
+
+    async def check(self, command, context):
+        return {"decision": "REQUIRE_APPROVAL", "reason": "Local review requested"}
+
+
 @dataclass
 class DemoService:
     """Explicit simulation: no subprocess, host service or Docker access."""
@@ -36,12 +45,19 @@ class DemoService:
     healthy: bool = False
     executions: int = 0
     repair_succeeds: bool = True
+    transient_failure: bool = False
+    uncertain_result: bool = False
 
     async def execute(self, argv, *, request_id):
-        if argv != ("spas-demo", "repair", "demo-service"):
+        if argv != REPAIR:
             return ExecutionResult(status="denied", error="Demo runner supports only repair")
+        if self.transient_failure:
+            self.transient_failure = False
+            return ExecutionResult(status="not_started", error="Simulated pre-action failure")
         self.executions += 1
         self.healthy = self.repair_succeeds
+        if self.uncertain_result:
+            return ExecutionResult(status="unknown", error="Simulated unconfirmed receipt")
         return ExecutionResult(status="succeeded", exit_code=0, stdout="Simulated repair applied")
 
     def diagnose(self, kind, service, *, lines=100):
@@ -61,7 +77,28 @@ class DemoService:
         )
 
 
-def create_executor_app(diagnostic_token, worker_token, *, resource=None, checker=None):
+def configured_executor(diagnostic_token, worker_token, *, journal=None,
+                        fixture="recovery", advisor="disabled", advisor_url=None,
+                        advisor_model=None):
+    if fixture not in {"recovery", "deny", "transient", "uncertain"}:
+        raise ValueError("Invalid SPAS simulator fixture")
+    if advisor not in {"disabled", "review", "local-model"}:
+        raise ValueError("Invalid SPAS offline safety advisor")
+    resource = DemoService(transient_failure=fixture == "transient",
+                           uncertain_result=fixture == "uncertain")
+    rules = RuleBasedSafetyChecker(SafetyPolicy(demo_simulation=fixture != "deny",
+                                               containers={"demo-service"}))
+    analyzer = None
+    if advisor == "review":
+        analyzer = ReviewAdvisor()
+    elif advisor == "local-model":
+        analyzer = LocalModelAdvisor(advisor_url, advisor_model)
+    return create_executor_app(diagnostic_token, worker_token, resource=resource, checker=rules,
+                               analyzer=analyzer, journal=journal)
+
+
+def create_executor_app(diagnostic_token, worker_token, *, resource=None, checker=None,
+                        analyzer=None, journal=None):
     if not diagnostic_token or not worker_token or diagnostic_token == worker_token:
         raise ValueError("Distinct nonempty Executor credentials are required")
     resource = resource if resource is not None else DemoService()
@@ -73,11 +110,12 @@ def create_executor_app(diagnostic_token, worker_token, *, resource=None, checke
     ledger = {}
     servers = {
         role: create_server(
-            checker=CheckedChain(rules),
+            checker=CheckedChain(rules, analyzer),
             agent_role=role,
             runner=resource.execute,
             diagnostic_provider=resource.diagnose,
-            execution_ledger=ledger if role is AgentRole.WORKER else None,
+            execution_ledger=ledger if role is AgentRole.WORKER and journal is None else None,
+            durable_ledger=journal if role is AgentRole.WORKER else None,
         )
         for role in AgentRole
     }

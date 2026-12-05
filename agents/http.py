@@ -22,6 +22,7 @@ class HttpAgent:
         *,
         request_timeout: float = 10.0,
         token: str | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
     ):
         if not isinstance(role, RoleEnum) or role == RoleEnum.ORCHESTRATOR:
             raise ValueError("HTTP agent requires an agent role")
@@ -34,6 +35,7 @@ class HttpAgent:
         self.role = role
         self.endpoint = str(url)
         self.request_timeout = request_timeout
+        self.transport = transport
 
     async def process(self, message: AgentMessage) -> AgentResult:
         if message.receiver != self.role:
@@ -44,6 +46,7 @@ class HttpAgent:
             async with httpx.AsyncClient(
                 timeout=self.request_timeout,
                 trust_env=False,
+                transport=self.transport,
                 headers={"Authorization": "Bearer " + self.token} if self.token else {},
             ) as client:
                 response = await client.post(self.endpoint, json=message.model_dump(mode="json"))

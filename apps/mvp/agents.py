@@ -2,8 +2,10 @@
 
 import time
 from math import isfinite
+from uuid import UUID
 
 from agents.worker.planner import RemediationPlan
+from core.incidents.demo import HEALTHY, REPAIR, RUNBOOK, SERVICE, STOPPED
 from executer.server_mcp.Models import DiagnosticResult, ExecutionResult
 from shared.contracts.messages import AgentMessage, AgentResult, RoleEnum, StageEnum
 
@@ -39,7 +41,10 @@ def reply(message, data, error=None):
 
 
 def context(message):
-    return {"incident_id": str(message.incident_id), "reason": message.stage.value}
+    data = {"incident_id": str(message.incident_id), "reason": message.stage.value}
+    if message.stage == StageEnum.REMEDIATION:
+        data["attempt"] = message.payload.get("attempt", 1)
+    return data
 
 
 class DiagnosticAgent:
@@ -107,23 +112,40 @@ class WorkerAgent:
 
     async def process(self, message):
         validate(message, self.role, {StageEnum.REMEDIATION})
-        if message.incident_id in self.attempted:
+        attempt = message.payload.get("attempt", 1)
+        if type(attempt) is not int or attempt not in (1, 2):
+            return reply(message, {}, "Invalid remediation attempt")
+        key = (message.incident_id, attempt)
+        if key in self.attempted:
             return reply(message, {}, "Remediation already attempted; outcome may be unknown")
         if len(self.attempted) >= 10000:
             return reply(message, {}, "Worker attempt ledger is full")
-        self.attempted.add(message.incident_id)
+        self.attempted.add(key)
         cause = message.payload.get("root_cause")
-        if cause not in {"demo-service is stopped", "demo-service is healthy"}:
+        if cause not in {STOPPED, HEALTHY}:
             return reply(message, {}, "No approved runbook for this diagnosis")
-        proposal = await self.planner.create_plan(cause)
+        refs = list(message.payload.get("knowledge_refs", ())) if cause == STOPPED else []
+        try:
+            valid_refs = len(refs) <= 3 and all(str(UUID(ref)) == ref for ref in refs)
+        except (ValueError, TypeError, AttributeError):
+            valid_refs = False
+        if not valid_refs:
+            return reply(message, {}, "Invalid knowledge references")
+        problem = cause
+        if refs:
+            problem += (
+                f". Verified prior {SERVICE} recoveries for {RUNBOOK}: {', '.join(refs)}. "
+                "Use as planning context and confirm against current observations."
+            )
+        proposal = await self.planner.create_plan(problem)
         proposal = RemediationPlan.model_validate(proposal.model_dump())
         # Natural language is advisory. Only this operator-authored runbook
         # compiles to argv; neither LLM text nor incident description is parsed.
-        commands = [] if cause.endswith("healthy") else [["spas-demo", "repair", "demo-service"]]
+        commands = [] if cause == HEALTHY else [list(REPAIR)]
         plan = {
             "proposal": proposal.model_dump(),
             "actions": commands,
-            "runbook": "demo-service-v1",
+            "runbook": RUNBOOK,
         }
         results = []
         for argv in commands:

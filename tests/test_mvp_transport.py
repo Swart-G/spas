@@ -11,7 +11,7 @@ import pytest
 
 
 @pytest.fixture
-def deployed(tmp_path):
+def deployed(tmp_path, request):
     processes = []
     logs = []
 
@@ -62,11 +62,18 @@ def deployed(tmp_path):
         pytest.fail(log.read())
 
     try:
-        executor = start("executor", DIAGNOSTIC_TOKEN="diagnostic", WORKER_TOKEN="worker")
+        executor_settings = {}
+        orchestrator_settings = {}
+        if getattr(request, "param", False):
+            executor_settings["SPAS_EXECUTION_DB"] = str(tmp_path / "execution.sqlite3")
+            orchestrator_settings["SPAS_INCIDENT_DB"] = str(tmp_path / "incidents.sqlite3")
+        executor = start("executor", DIAGNOSTIC_TOKEN="diagnostic", WORKER_TOKEN="worker",
+                         **executor_settings)
         diagnostic = start("diagnostic", DIAGNOSTIC_TOKEN="diagnostic", EXECUTOR_URL=executor)
         worker = start("worker", WORKER_TOKEN="worker", EXECUTOR_URL=executor, PLANNER_MODE="stub")
         orchestrator = start(
-            "orchestrator", DIAGNOSTIC_URL=diagnostic + "/process", WORKER_URL=worker + "/process"
+            "orchestrator", DIAGNOSTIC_URL=diagnostic + "/process", WORKER_URL=worker + "/process",
+            **orchestrator_settings,
         )
         yield orchestrator, logs, executor
     finally:
@@ -116,3 +123,19 @@ async def test_mcp_replay_is_blocked_over_http(deployed):
     assert first["status"] == "succeeded"
     assert replay["status"] == "error"
     assert replay["request_id"] and replay["request_id"] != first["request_id"]
+
+
+@pytest.mark.parametrize("deployed", [True], indirect=True)
+def test_durable_pipeline_over_separate_http_processes(deployed, tmp_path):
+    from core.incidents.journal import Journal
+
+    url, _, _ = deployed
+    with httpx.Client(base_url=url, timeout=55, trust_env=False) as client:
+        result = client.post("/incidents/detect").raise_for_status().json()["incident"]
+        key = result["incident_id"]
+        assert result["status"] == "resolved" and result["verification"]["resolved"]
+        assert client.get(f"/incidents/{key}").json() == result
+        assert client.get("/knowledge/search?symptom=stopped").json()[0]["incident_id"] == key
+        assert client.get(f"/incidents/{key}/audit").json()["events"][-1]["status"] == "resolved"
+    receipt, = Journal(tmp_path / "execution.sqlite3").execution_audit(key)
+    assert receipt["request_id"] == result["execution_results"][0]["request_id"]

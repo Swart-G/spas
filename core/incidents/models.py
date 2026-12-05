@@ -30,6 +30,7 @@ ALLOWED_TRANSITIONS = {
         IncidentStatus.FAILED,
     },
     IncidentStatus.REMEDIATING: {
+        IncidentStatus.INVESTIGATING,
         IncidentStatus.VERIFYING,
         IncidentStatus.FAILED,
     },
@@ -60,6 +61,9 @@ class Incident(BaseModel):
     verification: SnapshotData = Field(default_factory=dict, validate_default=True)
     last_error: str | None = None
     history: list[AgentResult] = Field(default_factory=list)
+    attempt: int = Field(default=1, ge=1, le=2)
+    reconciliation_required: bool = False
+    knowledge_refs: list[UUID] = Field(default_factory=list, max_length=3)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
 
