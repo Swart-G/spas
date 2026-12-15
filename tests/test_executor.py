@@ -134,7 +134,7 @@ class ExecutorTests(unittest.IsolatedAsyncioTestCase):
             result = await self.call(checker, ["uname", "-a"])
         self.assertTrue(result["safety_checked"])
         self.assertEqual(check.call_args.args[0], ["uname", "-a"])
-        self.assertEqual(check.call_args.args[1].model_dump(), CONTEXT)
+        self.assertEqual(check.call_args.args[1].model_dump(), {**CONTEXT, "attempt": 1})
         self.assertEqual(run.call_args.args, (("uname", "-a"),))
         self.assertEqual(run.call_args.kwargs["request_id"], result["request_id"])
 
