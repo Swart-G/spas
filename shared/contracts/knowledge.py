@@ -6,8 +6,8 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
 MAX_INCIDENT_SOURCES = 3
-DiagnosticCause = Literal["healthy", "ordinary_stop", "maintenance_hold"]
-InstructionID = Literal["demo-service-v1", "demo-maintenance-hold-v1"]
+DiagnosticCause = Literal["healthy", "unready", "ordinary_stop", "maintenance_hold"]
+InstructionID = Literal["demo-service-v1", "demo-readiness-v1", "demo-maintenance-hold-v1"]
 
 
 class VerifiedIncidentSource(BaseModel):

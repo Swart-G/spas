@@ -34,6 +34,7 @@ def local_app(
     advisor="disabled",
     *,
     interval=0.0,
+    stability_seconds=0.0,
     advisor_url=None,
     advisor_model=None,
 ):
@@ -56,7 +57,8 @@ def local_app(
             "http://executor/diagnostic/mcp",
             diagnostic_key,
             transport=httpx2.ASGITransport(app=executor),
-        )
+        ),
+        stability_seconds=stability_seconds,
     )
     worker = WorkerAgent(
         StubPlanner(),

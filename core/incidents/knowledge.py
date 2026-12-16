@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from core.incidents.demo import MAINTENANCE_HOLD, RUNBOOK, SERVICE, STOPPED
+from core.incidents.demo import MAINTENANCE_HOLD, RUNBOOK, SERVICE, STOPPED, UNREADY
 from shared.contracts.knowledge import (
     MAX_INCIDENT_SOURCES,
     DiagnosticCause,
@@ -43,7 +43,18 @@ MAINTENANCE_INSTRUCTION = Instruction(
         "Leave the simulator stopped and report the hold to the operator",
     ),
 )
-ALLOWED_INSTRUCTIONS = (RECOVERY_INSTRUCTION, MAINTENANCE_INSTRUCTION)
+READINESS_INSTRUCTION = Instruction(
+    id="demo-readiness-v1",
+    service=SERVICE,
+    cause="unready",
+    diagnosis=UNREADY,
+    procedure=(
+        "Confirm a live local demo process reporting HTTP 503",
+        "Replace only the unready demo instance via Executor",
+        "Recheck the new process before closing the incident",
+    ),
+)
+ALLOWED_INSTRUCTIONS = (RECOVERY_INSTRUCTION, MAINTENANCE_INSTRUCTION, READINESS_INSTRUCTION)
 
 
 def search_verified_incidents(

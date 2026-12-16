@@ -1,5 +1,6 @@
 """Production orchestration contracts with a bounded, explicit demo runbook."""
 
+import asyncio
 import time
 from math import isfinite
 from uuid import UUID
@@ -17,6 +18,8 @@ from core.incidents.demo import (
     SERVICE,
     STOPPED,
     STOPPED_LOG,
+    UNREADY,
+    UNREADY_LOG,
 )
 from core.incidents.knowledge import search_allowed_instructions, search_verified_incidents
 from executer.server_mcp.Models import DiagnosticResult, ExecutionResult
@@ -71,11 +74,27 @@ def context(message):
 class DiagnosticAgent:
     role = RoleEnum.DIAGNOSTIC
 
-    def __init__(self, executor):
+    def __init__(self, executor, *, stability_seconds=0.0):
         self.executor = executor
+        if not isfinite(stability_seconds) or stability_seconds < 0:
+            raise ValueError("Invalid stability interval")
+        self.stability_seconds = stability_seconds
 
     async def process(self, message):
         validate(message, self.role, {StageEnum.DIAGNOSIS, StageEnum.VERIFICATION})
+        result = await self._observe(message)
+        if (
+            message.stage == StageEnum.VERIFICATION
+            and message.payload.get("execution_results")
+            and self.stability_seconds
+            and result.is_success
+            and result.output_data.get("resolved") is True
+        ):
+            await asyncio.sleep(self.stability_seconds)
+            return await self._observe(message)
+        return result
+
+    async def _observe(self, message):
         observations = {}
         for tool, expected_kind in (
             ("get_service_state", "state"),
@@ -104,7 +123,13 @@ class DiagnosticAgent:
             observations[data.kind] = data.output
         state = observations["state"]
         availability = observations["availability"]
-        if (state, availability) not in {
+        unready = (
+            state == "running" and availability == "unavailable"
+            and observations["logs"] == UNREADY_LOG
+        )
+        if observations["logs"] == UNREADY_LOG and not unready:
+            return reply(message, {}, "Contradictory readiness evidence")
+        if not unready and (state, availability) not in {
             ("running", "available"),
             ("stopped", "unavailable"),
         }:
@@ -112,7 +137,7 @@ class DiagnosticAgent:
         healthy = availability == "available"
         hold = observations["logs"] == HOLD_LOG
         stop_evidence = observations["logs"] in (STOPPED_LOG, HOLD_LOG)
-        if (healthy and hold) or (not healthy and not stop_evidence):
+        if (healthy and hold) or (not healthy and not unready and not stop_evidence):
             return reply(message, {}, "Unsupported or inconsistent service observations")
         if message.stage == StageEnum.VERIFICATION:
             output = {
@@ -121,7 +146,7 @@ class DiagnosticAgent:
                 "metrics": observations,
             }
         else:
-            cause = "healthy" if healthy else "maintenance_hold" if hold else "ordinary_stop"
+            cause = "unready" if unready else ("healthy" if healthy else "maintenance_hold" if hold else "ordinary_stop")
             output = {
                 "root_cause": ROOT_CAUSES[cause],
                 "metrics": {**observations, "healthy": healthy},
@@ -171,7 +196,7 @@ class WorkerAgent:
         cause = message.payload.get("root_cause")
         if cause == MAINTENANCE_HOLD:
             return reply(message, {"action_taken": "Maintenance hold preserved"})
-        if cause not in {STOPPED, HEALTHY}:
+        if cause not in {STOPPED, UNREADY, HEALTHY}:
             return reply(message, {}, "No approved runbook for this diagnosis")
         refs = list(message.payload.get("knowledge_refs", ())) if cause == STOPPED else []
         try:
@@ -181,6 +206,10 @@ class WorkerAgent:
         if not valid_refs:
             return reply(message, {}, "Invalid knowledge references")
         problem = cause
+        if cause in {UNREADY, STOPPED}:
+            label = "unready" if cause == UNREADY else "ordinary_stop"
+            instruction, = search_allowed_instructions(label)
+            problem += f". Approved procedure {instruction.id}: " + ". ".join(instruction.procedure)
         if refs:
             problem += (
                 f". Verified prior {SERVICE} recoveries for {RUNBOOK}: {', '.join(refs)}. "
