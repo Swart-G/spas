@@ -55,6 +55,16 @@ class OpenAICompatibleAdapter(RemoteInferenceAdapter):
             raise GatewayError(
                 "Эта модель не поддерживает Box.", status=400, code="unsupported_parameter"
             )
+        if any(
+            q.type not in self.config.supported_decision_types
+            for q in normalized.questions.values()
+        ):
+            supported = ", ".join(kind.title() for kind in self.config.supported_decision_types)
+            raise GatewayError(
+                f"Эта модель поддерживает только режимы: {supported}.",
+                status=400,
+                code="unsupported_parameter",
+            )
         try:
             response = await self.client.post(
                 self.config.decision_url,

@@ -55,8 +55,15 @@ class Registry:
                 "owned_by": "spas",
                 "capabilities": asdict(self.capabilities(alias)),
                 "decision_primitives": (
-                    ["choice", "noul", "score"]
-                    + (["box"] if self.capabilities(alias).decision_box else [])
+                    [
+                        kind
+                        for kind in ("choice", "noul", "score", "box")
+                        if all(
+                            kind in backend.config.supported_decision_types
+                            for backend in self.resolve(alias)
+                        )
+                        and (kind != "box" or self.capabilities(alias).decision_box)
+                    ]
                     if self.capabilities(alias).decisions
                     else []
                 ),

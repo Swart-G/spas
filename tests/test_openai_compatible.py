@@ -14,6 +14,52 @@ from llm.gateway.main import GatewayKeys, create_app, make_registry
 from llm.gateway.providers.openai_compatible import OpenAICompatibleAdapter
 
 
+@pytest.mark.parametrize(
+    "kind,criteria", [("choice", {"yes": None, "no": None}), ("score", ["low", "high"])]
+)
+async def test_respan_unsupported_modes_rejected_before_network(tmp_path, kind, criteria):
+    from llm.gateway.core.system_one import parse_decision
+
+    config = BackendConfig(
+        provider="openai_compatible",
+        account="custom",
+        model="respan/span-01-lite",
+        base_url="https://example.test/v1",
+        model_kind="decision",
+    )
+
+    def unexpected(request):
+        pytest.fail("Unsupported mode must not contact the provider")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unexpected)) as client:
+        auth = AuthManager(CredentialStore(tmp_path), client)
+        provider = OpenAICompatibleAdapter(client, auth, config)
+        with pytest.raises(GatewayError, match="Noul") as caught:
+            await provider.decide(
+                parse_decision(
+                    {
+                        "model": "custom",
+                        "state": "test",
+                        "questions": {
+                            "result": {"type": kind, "instructions": "test", "criteria": criteria}
+                        },
+                    }
+                )
+            )
+        assert caught.value.code == "unsupported_parameter"
+
+
+async def test_respan_catalog_advertises_only_supported_primitives(tmp_path):
+    config = GatewayConfig(
+        backends={"custom": backend(model="respan/span-01-lite", model_kind="decision")},
+        routes={"decision": ["custom"]},
+    )
+    async with httpx.AsyncClient() as client:
+        auth = AuthManager(CredentialStore(tmp_path), client)
+        registry = make_registry(config, auth, client)
+        assert registry.models()[0]["decision_primitives"] == ["noul"]
+
+
 def backend(**options):
     return BackendConfig.model_validate(
         {

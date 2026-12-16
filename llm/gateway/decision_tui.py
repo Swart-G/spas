@@ -27,7 +27,7 @@ def run_test(config_path: Path, state_dir: Path, backend: str):
     if not selected.decision_model:
         raise GatewayError("Выберите подключение к модели решений.", status=400)
     mode = ui.menu(
-        [(key, label) for key, label in MODES.items() if key != "box" or selected.supports_box],
+        [(key, label) for key, label in MODES.items() if key in selected.supported_decision_types],
         default="noul",
         title="Режим решения",
     )

@@ -5,7 +5,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import aclosing, suppress
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
 
 from ..core.decisions import DecisionRequest
@@ -134,9 +134,11 @@ def build_routes(authorize) -> APIRouter:
         )
 
     @routes.post("/decisions")
-    async def decisions(body: DecisionRequest | SystemOneRequest, request: Request):
-        return await until_disconnect(
-            request, request.app.state.router.decide(body, "decision-" + uuid.uuid4().hex)
-        )
+    async def decisions(
+        body: DecisionRequest | SystemOneRequest, request: Request, response: Response
+    ):
+        request_id = "decision-" + uuid.uuid4().hex
+        response.headers["X-Request-ID"] = request_id
+        return await until_disconnect(request, request.app.state.router.decide(body, request_id))
 
     return routes
