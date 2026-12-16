@@ -9,6 +9,28 @@ from llm.gateway.main import GatewayKeys, create_app
 KEYS = GatewayKeys(client="client-gateway-key-123456789", admin="admin-gateway-key-123456789")
 
 
+def test_editing_other_backend_preserves_normalized_legacy_chat_model(tmp_path):
+    path = tmp_path / "gateway.toml"
+    path.write_text(
+        '[backends.Chat-main]\nprovider="codex_subscription"\n'
+        'account="chatgpt-main"\nmodel="gpt-6-luna "\n'
+        '[routes]\nchat=["Chat-main"]\n'
+    )
+    config = GatewayConfig.load(path)
+    assert config.backends["Chat-main"].model == "gpt-6-luna"
+    updated = config.model_dump()
+    updated["backends"]["Decision"] = BackendConfig(
+        provider="openai_compatible",
+        account="decision",
+        model="respan/span-01-lite",
+        base_url="https://example.test/v1",
+        model_kind="decision",
+    ).model_dump()
+    save_config(GatewayConfig.model_validate(updated), path, expected=config)
+    assert 'model = "gpt-6-luna"' in path.read_text()
+    assert "gpt-6-luna " not in path.read_text()
+
+
 @pytest.fixture
 async def gateway(tmp_path):
     config = GatewayConfig(

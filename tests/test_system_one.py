@@ -250,6 +250,8 @@ async def test_gateway_uses_decisions_contract_auth_and_audit(tmp_path, box):
             assert (await client.post("/v1/decisions", json=body)).status_code == 401
             response = await client.post("/v1/decisions", json=body, headers=headers)
             assert response.status_code == 200, response.text
+            assert response.headers["x-request-id"].startswith("decision-")
+            assert app.state.audit.recent(1)[0]["request_id"] == response.headers["x-request-id"]
             assert response.json()["answers"]["severity"]["score"] == 1.8
             catalog = (await client.get("/v1/models", headers=headers)).json()["data"][0]
             assert catalog["capabilities"]["decisions"] is True

@@ -72,6 +72,15 @@ class BackendConfig(BaseModel):
         )
 
     @property
+    def supported_decision_types(self) -> tuple[str, ...]:
+        # This model's provider rejects Choice/Score; do not offer unsupported modes.
+        if self.model.lower() == "respan/span-01-lite":
+            return ("noul",)
+        return (
+            ("choice", "noul", "score", "box") if self.supports_box else ("choice", "noul", "score")
+        )
+
+    @property
     def supports_box(self) -> bool:
         if not self.decision_model or self.provider not in {"openai_api", "openai_compatible"}:
             return False

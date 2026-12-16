@@ -25,6 +25,22 @@ def configure(tmp_path, **options):
     return path
 
 
+def test_respan_menu_only_offers_noul(monkeypatch, tmp_path):
+    path = configure(tmp_path, model="respan/span-01-lite", model_kind="decision")
+    replies = iter(["Checkout down", "Is it an outage?", "Unavailable", "Healthy"])
+    calls = []
+
+    def menu(options, **kwargs):
+        assert [key for key, _ in options] == ["noul"]
+        return "noul"
+
+    monkeypatch.setattr(tui, "menu", menu)
+    monkeypatch.setattr(tui, "ask", lambda *args, **kwargs: next(replies))
+    monkeypatch.setattr(tui, "execute", lambda *args, **kwargs: calls.append(kwargs))
+    decision_tui.run_test(path, tmp_path, "custom")
+    assert calls[0]["payload"]["questions"]["result"]["type"] == "noul"
+
+
 @pytest.mark.parametrize(
     "mode,values,criteria",
     [
