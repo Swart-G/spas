@@ -120,6 +120,15 @@ cd spas/spas_test
 
 ## Запуск испытаний
 
+Для первого прогона с моделями настройте оба маршрута Gateway и запустите
+`./standctl run --case recovery --mode gateway`. Стенд остановит тестовый HTTP-процесс
+и проверит, что процесс восстановился и снова отвечает на `/health`.
+
+Путь к отчёту появится в терминале после прогона. В `manifest.json` значение
+`planner_mode` должно быть `gateway`. В `metrics.json` поле `model_calls`
+содержит отдельные вызовы для `planning` и `safety` с ID запросов Gateway.
+В исторической серии [lab-v4.1](VALIDATION.md) прошли все пять прогонов восстановления.
+
 ```bash
 # Полный прогон с настоящей моделью (сначала настроить Gateway):
 ./standctl run --case recovery --mode gateway
